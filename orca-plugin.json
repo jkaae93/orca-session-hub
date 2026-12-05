@@ -1,0 +1,173 @@
+{
+  "manifestVersion": 2,
+  "id": "session-issue-dashboard",
+  "name": "Session & Issue Dashboard",
+  "version": "0.3.0",
+  "license": "MIT",
+  "author": {
+    "name": "jkaae93",
+    "url": "https://github.com/jkaae93"
+  },
+  "repository": "https://github.com/jkaae93/orca-session-hub",
+  "description": "Orca 워크스페이스와 에이전트 세션이 어떤 Jira 티켓, GitHub 이슈·PR, Confluence·문서를 다루고 있는지 한눈에 추적하는 독립 대시보드입니다.",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "session-issue-dashboard",
+        "title": "Session & Issue Dashboard",
+        "icon": "gauge",
+        "entry": "src/panel.html",
+        "ui": "html"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "summary",
+        "text": "세션",
+        "icon": "activity",
+        "tooltip": "실행 중인 세션과 연결된 이슈·문서 현황"
+      }
+    ],
+    "events": [
+      { "on": "agent.status.changed" },
+      { "on": "workspace.created" },
+      { "on": "workspace.removed" },
+      { "on": "workspace.changed" }
+    ],
+    "settings": [
+      {
+        "key": "jiraProjectKeys",
+        "title": "Jira 프로젝트 키 필터",
+        "description": "쉼표로 구분한 Jira 프로젝트 키(예: ENG, PLAT). 비워 두면 일반 Jira 키 패턴을 자동 감지합니다.",
+        "type": "string",
+        "default": "",
+        "placeholder": "ENG, PLAT"
+      },
+      {
+        "key": "ignoredKeyPrefixes",
+        "title": "Jira 감지 제외 접두어",
+        "description": "Jira 키로 오인하지 않도록 제외할 접두어(쉼표 구분). 범용 기술 약어(UTF, HTTP 등)는 기본 제외됩니다.",
+        "type": "string",
+        "default": "",
+        "placeholder": "API, REQ, SCR"
+      },
+      {
+        "key": "docIdPrefixes",
+        "title": "문서 ID 접두어",
+        "description": "문서 전용 세션에서 자동 추적할 문서 ID 접두어(쉼표 구분, 예: RFC, ADR, PRD, C). Jira와 별개의 문서 항목으로 표시됩니다.",
+        "type": "string",
+        "default": "",
+        "placeholder": "RFC, ADR, PRD"
+      },
+      {
+        "key": "jiraSiteId",
+        "title": "Jira 사이트 ID (선택)",
+        "description": "Orca에 Jira 사이트가 여러 개 연결된 경우 사용할 사이트 ID. 비워 두면 기본 사이트를 사용합니다.",
+        "type": "string",
+        "default": "",
+        "placeholder": ""
+      },
+      {
+        "key": "enableJiraLookup",
+        "title": "Jira 상세 조회",
+        "description": "Orca에 연결된 Jira 인증(orca jira issue)으로 티켓 제목과 상태를 조회합니다.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "enableGithubLookup",
+        "title": "GitHub 이슈·PR 조회",
+        "description": "gh CLI로 연결된 GitHub 이슈와 PR의 제목과 상태를 조회합니다.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "enableConfluenceLookup",
+        "title": "Confluence 페이지 상세 조회",
+        "description": "Confluence URL 또는 CONF-<pageId> 감지 시 REST API로 페이지 제목·스페이스·상태를 조회합니다(선택적 인증 필요).",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "confluenceBaseUrl",
+        "title": "Confluence 기본 URL (선택)",
+        "description": "Confluence 기본 주소(예: https://example.atlassian.net/wiki). 설정하면 CONF-<pageId> 입력 시 자동으로 페이지 링크를 생성합니다.",
+        "type": "string",
+        "default": "",
+        "placeholder": "https://example.atlassian.net/wiki"
+      },
+      {
+        "key": "quickLaunchAgents",
+        "title": "빠른 실행 에이전트 목록",
+        "description": "워크스페이스 관리 패널에 표시할 에이전트 ID(쉼표 구분). 비워 두면 Orca에 설치된 에이전트를 자동 감지합니다.",
+        "type": "string",
+        "default": "",
+        "placeholder": "claude, codex"
+      },
+      {
+        "key": "enableCliEnrichment",
+        "title": "Orca CLI 세션 보강",
+        "description": "orca agent list 및 worktree ps로 채팅 세션, 최근 응답, 연결된 링크까지 함께 수집합니다.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "includeDoneSessions",
+        "title": "완료된 세션 포함",
+        "description": "작업 중·대기 중인 세션뿐 아니라 완료(done) 상태의 세션도 함께 표시합니다.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "cacheTtlSeconds",
+        "title": "메타데이터 캐시 시간(초)",
+        "description": "Jira·GitHub·Confluence 조회 결과를 캐시할 시간(초)입니다.",
+        "type": "integer",
+        "default": 180,
+        "minimum": 15,
+        "maximum": 1800
+      },
+      {
+        "key": "cpuAlertThresholdPct",
+        "title": "세션 CPU 경고 임계치(%)",
+        "description": "자원 탭에서 경고를 표시할 세션 CPU 사용률 기준입니다.",
+        "type": "integer",
+        "default": 100,
+        "minimum": 20,
+        "maximum": 800
+      },
+      {
+        "key": "sessionMemoryAlertMb",
+        "title": "세션 메모리 경고 임계치(MB)",
+        "description": "자원 탭에서 경고를 표시할 개별 세션 메모리 기준입니다.",
+        "type": "integer",
+        "default": 1024,
+        "minimum": 128,
+        "maximum": 16384
+      },
+      {
+        "key": "appMemoryAlertMb",
+        "title": "Orca 앱 메모리 경고 임계치(MB)",
+        "description": "자원 탭에서 경고를 표시할 Orca 앱 전체 메모리 기준입니다.",
+        "type": "integer",
+        "default": 3072,
+        "minimum": 512,
+        "maximum": 32768
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "settings:own" },
+    { "kind": "secrets:own" },
+    { "kind": "agent:read" },
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" }
+  ]
+}
