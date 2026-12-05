@@ -2,13 +2,14 @@
   "manifestVersion": 2,
   "id": "session-issue-dashboard",
   "name": "Session & Issue Dashboard",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "license": "MIT",
   "author": {
     "name": "jkaae93",
     "url": "https://github.com/jkaae93"
   },
   "repository": "https://github.com/jkaae93/orca-session-hub",
+  "icon": "assets/icon.png",
   "description": "Standalone Orca sidebar dashboard tracking workspaces and multi-agent sessions alongside linked Jira tickets, GitHub issues/PRs, Confluence pages, and documents.",
   "engines": {
     "orca": ">=1.4.248"
@@ -177,5 +178,29 @@
     { "kind": "agent:read" },
     { "kind": "workspace:read" },
     { "kind": "workspace:write" }
+  ],
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "Session and Issue Dashboard sidebar plugin showing workspaces, multi-agent sessions, Jira tickets, Confluence docs, and Git Graph"
+  },
+  "screenshots": [
+    {
+      "path": "assets/screenshot-overview-dark.png",
+      "alt": "Dark theme view of Workspaces, Issues and Docs, and Commits Git Graph tabs side by side",
+      "caption": "Workspaces, Issues & Docs, and Git Graph",
+      "theme": "dark"
+    },
+    {
+      "path": "assets/screenshot-messages-dark.png",
+      "alt": "Orchestration Messages notification stack beside the Korean-localized Workspaces sidebar",
+      "caption": "Orchestration messages and built-in EN / KO UI",
+      "theme": "dark"
+    },
+    {
+      "path": "assets/screenshot-light.png",
+      "alt": "Light theme view of Workspaces, Issues and Docs, and Commits tabs adapting to Orca light mode",
+      "caption": "Follows Orca's light theme automatically",
+      "theme": "light"
+    }
   ]
 }
