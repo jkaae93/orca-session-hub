@@ -451,3 +451,33 @@ test('다시보기, 메시지함, 커밋, 자원 관측 수집기가 사용자 �
   assert.equal(res.sessionMemoryAlertMb, 512)
   assert.equal(res.alerts.length, 2)
 })
+
+test('settings.setLanguage 요청이 영어와 한국어 로케일을 즉시 전환한다', async () => {
+  const host = mockHost({
+    settings: {
+      language: 'en',
+      enableCliEnrichment: false,
+      enableJiraLookup: false,
+      enableGithubLookup: false,
+      enableConfluenceLookup: false
+    },
+    host: {
+      'workspace.list': { workspaces: [] },
+      'agents.list': { agents: [] }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+
+  try {
+    const enSnap = await worker.request('dashboard.load', { refresh: true })
+    assert.equal(enSnap.locale, 'en')
+
+    const koSnap = await worker.request('settings.setLanguage', { language: 'ko' })
+    assert.equal(koSnap.locale, 'ko')
+
+    const backToEn = await worker.request('settings.setLanguage', { language: 'en' })
+    assert.equal(backToEn.locale, 'en')
+  } finally {
+    await worker.deactivate()
+  }
+})

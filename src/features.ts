@@ -1,8 +1,10 @@
 // Feature collectors: session replay, orchestration inbox, git commits, and resource diagnostics.
 import { defaultExec, resolveOrcaBinary, type ExecRunner } from './collectors'
+import { getStrings, type Locale } from './i18n'
 import { extractIssuesFromText, parsePrefixList } from './matcher'
 import type {
   CommitDetail,
+  CommitFileChange,
   CommitRow,
   CommitsSnapshot,
   DashboardSnapshot,
@@ -75,12 +77,13 @@ export async function loadReplay(
     title?: string
     limit?: number
   },
-  deps?: { exec?: ExecRunner; orcaBin?: string }
+  deps?: { exec?: ExecRunner; orcaBin?: string; locale?: Locale }
 ): Promise<ReplaySnapshot> {
   const exec = deps?.exec ?? defaultExec
   const orcaBin = deps?.orcaBin ?? resolveOrcaBinary()
+  const t = getStrings(deps?.locale ?? 'en')
   const limit = Math.max(10, Math.min(params.limit ?? 60, 120))
-  const title = params.title ?? '세션'
+  const title = params.title ?? t.replaySessionFallback
 
   if (params.orcaSessionId) {
     const idArg = params.orcaSessionId.startsWith('orca_session_id:')
@@ -140,7 +143,7 @@ export async function loadReplay(
           agent: 'unknown',
           entries: [],
           truncated: false,
-          warning: `대화 기록을 불러오지 못했습니다: ${(e as Error).message}`
+          warning: t.replayLoadFailed((e as Error).message)
         }
       }
     }
@@ -166,7 +169,7 @@ export async function loadReplay(
           ? [{ kind: 'terminal', role: 'terminal', text: clip(text.trim(), MAX_REPLAY_TEXT * 2) }]
           : [],
         truncated: false,
-        warning: 'Orca 세션 ID가 없어 현재 터미널 화면 출력만 표시합니다.'
+        warning: t.replayTerminalOnlyWarning
       }
     } catch (e) {
       return {
@@ -176,7 +179,7 @@ export async function loadReplay(
         agent: 'terminal',
         entries: [],
         truncated: false,
-        warning: `터미널 출력을 읽지 못했습니다: ${(e as Error).message}`
+        warning: t.replayTerminalReadFailed((e as Error).message)
       }
     }
   }
@@ -188,17 +191,18 @@ export async function loadReplay(
     agent: 'unknown',
     entries: [],
     truncated: false,
-    warning: '다시보기를 지원하는 세션 ID 또는 터미널 핸들이 없습니다.'
+    warning: t.replayUnsupportedWarning
   }
 }
 
 export async function loadInbox(
   snapshot: DashboardSnapshot | null,
   limit = 40,
-  deps?: { exec?: ExecRunner; orcaBin?: string }
+  deps?: { exec?: ExecRunner; orcaBin?: string; locale?: Locale }
 ): Promise<InboxSnapshot> {
   const exec = deps?.exec ?? defaultExec
   const orcaBin = deps?.orcaBin ?? resolveOrcaBinary()
+  const t = getStrings(deps?.locale ?? snapshot?.locale ?? 'en')
   const warnings: string[] = []
   const messages: InboxMessage[] = []
   const workers: OrchestrationWorkerRow[] = []
@@ -206,7 +210,7 @@ export async function loadInbox(
   const [inboxRes, workersRes] = await Promise.all([
     exec(orcaBin, ['orchestration', 'inbox', '--limit', String(limit), '--full', '--json']).catch(
       (e) => {
-        warnings.push(`메시지함 조회 실패: ${(e as Error).message}`)
+        warnings.push(t.inboxLoadFailed((e as Error).message))
         return ''
       }
     ),
@@ -241,7 +245,7 @@ export async function loadInbox(
       fromLabel: resolveHandleLabel(fromHandle, snapshot),
       toHandle,
       toLabel: resolveHandleLabel(toHandle, snapshot),
-      subject: m.subject ?? '(제목 없음)',
+      subject: m.subject ?? t.inboxNoSubject,
       body: clip((m.body ?? '').trim(), MAX_INBOX_BODY),
       type: m.type ?? 'status',
       threadId: m.thread_id ?? null,
@@ -297,9 +301,10 @@ export async function loadCommits(
     docIdPrefixes?: string
     confluenceBaseUrl?: string
   },
-  deps?: { exec?: ExecRunner }
+  deps?: { exec?: ExecRunner; locale?: Locale }
 ): Promise<CommitsSnapshot> {
   const exec = deps?.exec ?? defaultExec
+  const t = getStrings(deps?.locale ?? 'en')
   const limit = Math.max(5, Math.min(params.limit ?? 20, 50))
   const label = params.workspaceLabel ?? params.workspacePath
   const allowedJira = parsePrefixList(params.jiraProjectKeys ?? '')
@@ -313,14 +318,30 @@ export async function loadCommits(
   try {
     const out = await exec(
       'git',
-      ['log', `-n`, String(limit), '--format=%H%x1f%h%x1f%an%x1f%ad%x1f%s', '--date=short'],
+      ['log', '-n', String(limit), '--format=%H%x1f%h%x1f%P%x1f%D%x1f%an%x1f%ad%x1f%s', '--date=format:%m-%d %H:%M'],
       params.workspacePath
     )
     const commits: CommitRow[] = []
     for (const line of out.split('\n')) {
       if (!line.trim()) continue
-      const [hash, shortHash, author, date, subject] = line.split('\x1f')
+      const parts = line.split('\x1f')
+      // Support both 7-field format (with parents & refs) and legacy 5-field mocks
+      const isExtended = parts.length >= 7
+      const hash = parts[0]
+      const shortHash = parts[1]
+      const parentsRaw = isExtended ? parts[2] : ''
+      const refsRaw = isExtended ? parts[3] : ''
+      const author = isExtended ? parts[4] : parts[2]
+      const date = isExtended ? parts[5] : parts[3]
+      const subject = isExtended ? parts[6] : parts[4]
       if (!hash) continue
+      const parents = parentsRaw ? parentsRaw.trim().split(/\s+/).filter(Boolean) : []
+      const refs = refsRaw
+        ? refsRaw
+            .split(',')
+            .map((r) => r.trim().replace(/^HEAD -> /, 'HEAD:'))
+            .filter(Boolean)
+        : []
       const issues = extractIssuesFromText(subject ?? '', {
         source: 'session',
         allowedJiraProjects: allowedJira,
@@ -332,6 +353,8 @@ export async function loadCommits(
       commits.push({
         hash,
         shortHash: shortHash ?? hash.slice(0, 7),
+        parents,
+        refs,
         author: author ?? '-',
         date: date ?? '-',
         subject: subject ?? '',
@@ -350,7 +373,7 @@ export async function loadCommits(
       workspaceLabel: label,
       branch,
       commits: [],
-      warning: `Git 커밋 이력을 읽지 못했습니다: ${(e as Error).message}`
+      warning: t.gitCommitsFailed((e as Error).message)
     }
   }
 }
@@ -360,23 +383,54 @@ export async function loadCommitDetail(
   deps?: { exec?: ExecRunner }
 ): Promise<CommitDetail> {
   const exec = deps?.exec ?? defaultExec
-  const [bodyOut, statOut] = await Promise.all([
+  const [bodyOut, statOut, nameStatusOut, numstatOut] = await Promise.all([
     exec('git', ['show', '-s', '--format=%B', params.hash], params.workspacePath).catch(() => ''),
-    exec('git', ['show', '--stat', '--format=', params.hash], params.workspacePath).catch(() => '')
+    exec('git', ['show', '--stat', '--format=', params.hash], params.workspacePath).catch(() => ''),
+    exec('git', ['show', '--name-status', '--format=', params.hash], params.workspacePath).catch(() => ''),
+    exec('git', ['show', '--numstat', '--format=', params.hash], params.workspacePath).catch(() => '')
   ])
+
+  const statusByPath = new Map<string, string>()
+  for (const line of nameStatusOut.split('\n')) {
+    if (!line.trim()) continue
+    const cols = line.split('\t')
+    const status = (cols[0] ?? 'M').charAt(0).toUpperCase()
+    const path = cols[cols.length - 1]?.trim()
+    if (path) statusByPath.set(path, status)
+  }
+
+  const files: CommitFileChange[] = []
+  for (const line of numstatOut.split('\n')) {
+    if (!line.trim()) continue
+    const cols = line.split('\t')
+    if (cols.length < 3) continue
+    const added = cols[0] === '-' ? null : Number(cols[0])
+    const deleted = cols[1] === '-' ? null : Number(cols[1])
+    const path = cols.slice(2).join('\t').trim()
+    if (!path) continue
+    files.push({
+      status: statusByPath.get(path) ?? 'M',
+      path,
+      added: Number.isFinite(added) ? added : null,
+      deleted: Number.isFinite(deleted) ? deleted : null
+    })
+  }
+
   return {
     hash: params.hash,
     body: clip(bodyOut.trim(), 2_500),
-    stat: clip(statOut.trim(), 2_500)
+    stat: clip(statOut.trim(), 2_500),
+    files: files.slice(0, 40)
   }
 }
 
 export async function loadResources(
   snapshot: DashboardSnapshot | null,
-  deps?: { exec?: ExecRunner; orcaBin?: string; thresholds?: ResourceThresholds }
+  deps?: { exec?: ExecRunner; orcaBin?: string; thresholds?: ResourceThresholds; locale?: Locale }
 ): Promise<ResourceSnapshot> {
   const exec = deps?.exec ?? defaultExec
   const orcaBin = deps?.orcaBin ?? resolveOrcaBinary()
+  const t = getStrings(deps?.locale ?? snapshot?.locale ?? 'en')
   const cpuWarn = deps?.thresholds?.cpuAlertThresholdPct ?? DEFAULT_SESSION_CPU_WARN
   const memWarnMb = deps?.thresholds?.sessionMemoryAlertMb ?? DEFAULT_SESSION_MEM_WARN_MB
   const appMemWarnMb = deps?.thresholds?.appMemoryAlertMb ?? DEFAULT_APP_MEM_WARN_MB
@@ -430,7 +484,7 @@ export async function loadResources(
         sessionMemoryAlertMb: memWarnMb,
         worktrees: [],
         alerts: [],
-        warning: 'Orca 메모리 진단 응답을 해석하지 못했습니다.'
+        warning: t.resParseFailed
       }
     }
 
@@ -446,8 +500,8 @@ export async function loadResources(
     if (appMemoryMb >= appMemWarnMb) {
       alerts.push({
         level: 'warning',
-        target: 'Orca 앱',
-        message: `Orca 앱 메모리 사용량이 ${appMemoryMb}MB 입니다 (임계치 ${appMemWarnMb}MB).`
+        target: t.resAppTarget,
+        message: t.resAppMemAlert(appMemoryMb, appMemWarnMb)
       })
     }
 
@@ -471,14 +525,14 @@ export async function loadResources(
             alerts.push({
               level: cpu >= cpuWarn * 1.5 ? 'danger' : 'warning',
               target: title,
-              message: `CPU 사용률 높음 (${cpu}%, PID ${s.pid ?? '-'})`
+              message: t.resCpuAlert(cpu, s.pid ?? '-')
             })
           }
           if (memoryMb >= memWarnMb) {
             alerts.push({
               level: memoryMb >= memWarnMb * 2 ? 'danger' : 'warning',
               target: title,
-              message: `메모리 사용량 높음 (${memoryMb}MB, PID ${s.pid ?? '-'})`
+              message: t.resMemAlert(memoryMb, s.pid ?? '-')
             })
           }
           return {
@@ -529,7 +583,7 @@ export async function loadResources(
       sessionMemoryAlertMb: memWarnMb,
       worktrees: [],
       alerts: [],
-      warning: `자원 진단을 불러오지 못했습니다: ${(e as Error).message}`
+      warning: t.resLoadFailed((e as Error).message)
     }
   }
 }

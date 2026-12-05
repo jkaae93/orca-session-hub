@@ -2,6 +2,7 @@
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import type { OrcaWorkerApi } from 'orca/worker'
+import { getStrings, resolveLocale, type Locale } from './i18n'
 import {
   canonicalGithubId,
   extractConfluencePageId,
@@ -31,6 +32,7 @@ const MAX_ENRICH_PER_CYCLE = 16
 const MAX_LAST_MESSAGE_LEN = 140
 
 export interface CollectorConfig {
+  locale?: Locale
   jiraProjectKeys: string
   ignoredKeyPrefixes: string
   docIdPrefixes: string
@@ -341,7 +343,8 @@ function inferConfluenceApiBase(url: string | null, configuredBaseUrl: string): 
 async function fetchConfluenceMeta(
   issue: ExtractedIssue,
   auth: ConfluenceAuth | undefined,
-  fetcher: typeof fetch = fetch
+  fetcher: typeof fetch = fetch,
+  locale: Locale = 'en'
 ): Promise<CachedIssueMeta | null> {
   if (!auth?.apiToken) return null
   const pageId = issue.confluencePageId ?? extractConfluencePageId(issue.url ?? issue.key)
@@ -370,15 +373,16 @@ async function fetchConfluenceMeta(
       _links?: { base?: string; webui?: string }
     }
     if (!data?.title) return null
+    const t = getStrings(locale)
     const spaceLabel = data.space?.key ?? data.space?.name ?? null
     const statusText =
       data.status === 'draft'
-        ? '초안'
+        ? t.confStatusDraft
         : data.status === 'archived'
-          ? '보관됨'
+          ? t.confStatusArchived
           : spaceLabel
-            ? `${spaceLabel} 문서`
-            : '게시됨'
+            ? t.confStatusSpaceDoc(spaceLabel)
+            : t.confStatusPublished
     const statusCategory: IssueStatusCategory =
       data.status === 'draft' ? 'in-progress' : data.status === 'archived' ? 'done' : 'done'
     const webUrl =
@@ -566,6 +570,8 @@ export async function collectDashboard(
 ): Promise<{ snapshot: DashboardSnapshot; nextCache: Record<string, CachedIssueMeta> }> {
   const exec = deps?.exec ?? defaultExec
   const orcaBin = deps?.orcaBin ?? resolveOrcaBinary()
+  const locale: Locale = config.locale ?? resolveLocale('auto')
+  const t = getStrings(locale)
   const warnings: string[] = []
   const allowedJira = parsePrefixList(config.jiraProjectKeys)
   const ignoredPrefixes = parsePrefixList(config.ignoredKeyPrefixes)
@@ -585,7 +591,7 @@ export async function collectDashboard(
     }
     hostWorkspaces = res.workspaces ?? []
   } catch (e) {
-    warnings.push(`워크스페이스 조회 실패: ${(e as Error).message}`)
+    warnings.push(t.workspaceLoadFailed((e as Error).message))
   }
 
   const hostAgentsByWorkspace = new Map<string, HostAgent[]>()
@@ -697,7 +703,7 @@ export async function collectDashboard(
       psAgent?.conversationName?.trim() ||
       psAgent?.taskTitle?.trim() ||
       psAgent?.displayName?.trim() ||
-      `${row.agent ?? 'agent'} 세션`
+      t.agentSessionFallback(row.agent ?? 'agent')
 
     if (terminalId) seenTerminalIds.add(terminalId)
     if (row.orcaSessionId) seenSessionIds.add(row.orcaSessionId)
@@ -786,7 +792,7 @@ export async function collectDashboard(
           paneKey: null,
           kind: a.terminalId ? 'terminal' : 'chat',
           agent: a.agent ?? 'unknown',
-          title: a.title?.trim() || a.task?.title?.trim() || `${a.agent ?? 'agent'} 세션`,
+          title: a.title?.trim() || a.task?.title?.trim() || t.agentSessionFallback(a.agent ?? 'agent'),
           state: normalizeState(a.state),
           updatedAt: a.stateStartedAt || Date.now(),
           workspaceId: ws.id,
@@ -910,7 +916,7 @@ export async function collectDashboard(
         issue.kind === 'jira'
           ? await fetchJiraMeta(orcaBin, issue.key, config.jiraSiteId, exec)
           : issue.kind === 'confluence'
-            ? await fetchConfluenceMeta(issue, deps?.confluenceAuth, deps?.fetcher)
+            ? await fetchConfluenceMeta(issue, deps?.confluenceAuth, deps?.fetcher, locale)
             : await fetchGithubMeta(issue, cwd, exec)
       if (meta) nextCache[issue.id] = meta
     })
@@ -1038,6 +1044,7 @@ export async function collectDashboard(
   return {
     snapshot: {
       generatedAt: now,
+      locale,
       workspaces,
       sessions,
       issueGroups,

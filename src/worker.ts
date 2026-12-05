@@ -17,6 +17,7 @@ import {
   loadResources,
   type ResourceThresholds
 } from './features'
+import { getStrings, resolveLocale, type Locale } from './i18n'
 import { parseManualIssueInput, parsePrefixList } from './matcher'
 import type { ActionResult, DashboardSnapshot } from './protocol'
 
@@ -28,7 +29,9 @@ const SECRET_CONF_TOKEN = 'confluence_api_token'
 const SNAPSHOT_TTL_MS = 10_000
 const DEBOUNCE_MS = 1_500
 
-interface WorkerSettings extends CollectorConfig, ResourceThresholds {}
+interface WorkerSettings extends CollectorConfig, ResourceThresholds {
+  locale: Locale
+}
 
 async function readConfig(orca: OrcaWorkerApi): Promise<WorkerSettings> {
   const settings = await orca.settings.get()
@@ -36,7 +39,9 @@ async function readConfig(orca: OrcaWorkerApi): Promise<WorkerSettings> {
   const cpuWarn = Number(settings.cpuAlertThresholdPct ?? 100)
   const memWarn = Number(settings.sessionMemoryAlertMb ?? 1024)
   const appMemWarn = Number(settings.appMemoryAlertMb ?? 3072)
+  const locale = resolveLocale(typeof settings.language === 'string' ? settings.language : 'auto')
   return {
+    locale,
     jiraProjectKeys: String(settings.jiraProjectKeys ?? ''),
     ignoredKeyPrefixes: String(settings.ignoredKeyPrefixes ?? ''),
     docIdPrefixes: String(settings.docIdPrefixes ?? ''),
@@ -92,12 +97,13 @@ async function updateStatusBar(orca: OrcaWorkerApi, snapshot: DashboardSnapshot)
     : activeCount > 0
       ? 'accent'
       : 'neutral'
+  const t = getStrings(snapshot.locale ?? resolveLocale('auto'))
   try {
     await orca.host.call('statusBar.update', {
       id: 'summary',
-      text: `세션 ${activeCount}/${snapshot.sessions.length} · 항목 ${issueCount}`,
+      text: t.statusBarText(activeCount, snapshot.sessions.length, issueCount),
       tone,
-      tooltip: `활성 세션 ${activeCount}개, 전체 ${snapshot.sessions.length}개, 추적 이슈·문서 ${issueCount}개`
+      tooltip: t.statusBarTooltip(activeCount, snapshot.sessions.length, issueCount)
     })
   } catch {
     // Status bar is desktop-only and optional in test harnesses.
@@ -158,6 +164,8 @@ export default function activate(orca: OrcaWorkerApi): () => void {
   orca.panels.handle(
     'session.focus',
     async ({ workspaceId, workspacePath, terminalId, kind }): Promise<ActionResult> => {
+      const config = await readConfig(orca)
+      const t = getStrings(config.locale)
       const errors: string[] = []
 
       if (terminalId && orca.host.has('terminal.focus')) {
@@ -209,15 +217,13 @@ export default function activate(orca: OrcaWorkerApi): () => void {
             return {
               ok: true,
               mode: 'workspace',
-              detail: alreadyInTargetWorkspace
-                ? '이미 해당 워크스페이스에 있습니다. 채팅 탭 개별 포커스는 Orca API에서 아직 지원되지 않아 상단 탭에서 직접 선택해 주세요.'
-                : '해당 워크스페이스로 이동했습니다. 채팅 탭은 워크스페이스 상단 탭에서 선택해 주세요.'
+              detail: alreadyInTargetWorkspace ? t.focusAlreadyInWsChat : t.focusMovedToWsChat
             }
           }
           return {
             ok: true,
             mode: 'workspace',
-            detail: '터미널 패널이 닫혀 있거나 분리되어 워크스페이스로만 이동했습니다.'
+            detail: t.focusMovedToWsTerminalClosed
           }
         } catch (e) {
           errors.push(`workspace.open: ${(e as Error).message}`)
@@ -236,10 +242,7 @@ export default function activate(orca: OrcaWorkerApi): () => void {
           return {
             ok: true,
             mode: 'workspace',
-            detail:
-              kind === 'chat' || !terminalId
-                ? '워크스페이스로 이동했습니다. 채팅 탭은 상단 탭에서 선택해 주세요.'
-                : '워크스페이스로 이동했습니다.'
+            detail: kind === 'chat' || !terminalId ? t.focusMovedToWsChatShort : t.focusMovedToWsShort
           }
         } catch (e) {
           errors.push(`worktree activate: ${(e as Error).message}`)
@@ -249,7 +252,7 @@ export default function activate(orca: OrcaWorkerApi): () => void {
       orca.log(`session.focus failed: ${errors.join(' | ')}`)
       return {
         ok: false,
-        detail: errors[0] ?? '이동할 터미널 또는 워크스페이스 정보가 없습니다.'
+        detail: errors[0] ?? t.focusNoTarget
       }
     }
   )
@@ -262,9 +265,7 @@ export default function activate(orca: OrcaWorkerApi): () => void {
       docIdPrefixes
     })
     if (!parsed) {
-      throw new Error(
-        '유효한 Jira 키(예: ENG-142), GitHub 이슈/PR(예: owner/repo#12), Confluence 페이지(CONF-123456) 또는 문서 URL을 입력해 주세요.'
-      )
+      throw new Error(getStrings(config.locale).invalidPinInput)
     }
     const pins = await readPins(orca)
     const current = pins[sessionId] ?? []
@@ -327,7 +328,8 @@ export default function activate(orca: OrcaWorkerApi): () => void {
           return { ok: false, detail: (e as Error).message }
         }
       }
-      return { ok: false, detail: '열 수 있는 워크스페이스 정보가 없습니다.' }
+      const config = await readConfig(orca)
+      return { ok: false, detail: getStrings(config.locale).noWorkspaceToOpen }
     }
   )
 
@@ -388,11 +390,11 @@ export default function activate(orca: OrcaWorkerApi): () => void {
   })
 
   orca.panels.handle('workspace.addReference', async ({ selector, ref }) => {
+    const config = await readConfig(orca)
     const trimmed = ref.trim()
     if (!trimmed) {
-      throw new Error('Jira 키(예: ENG-142) 또는 이슈·PR·문서 URL을 입력해 주세요.')
+      throw new Error(getStrings(config.locale).emptyRefInput)
     }
-    const config = await readConfig(orca)
     const args = ['reference', 'add', trimmed, '--worktree', selector, '--json']
     if (config.jiraSiteId.trim() && !/^https?:\/\//i.test(trimmed)) {
       args.splice(4, 0, '--reference-site', config.jiraSiteId.trim())
@@ -414,6 +416,7 @@ export default function activate(orca: OrcaWorkerApi): () => void {
   })
 
   orca.panels.handle('workspace.launchAgent', async ({ selector, agent }): Promise<ActionResult> => {
+    const config = await readConfig(orca)
     try {
       await defaultExec(resolveOrcaBinary(), [
         'agent',
@@ -426,7 +429,7 @@ export default function activate(orca: OrcaWorkerApi): () => void {
         '--json'
       ])
       scheduleRefresh()
-      return { ok: true, detail: `${agent} 세션을 시작했습니다.` }
+      return { ok: true, detail: getStrings(config.locale).agentLaunched(agent) }
     } catch (e) {
       return { ok: false, detail: (e as Error).message }
     }
@@ -457,26 +460,40 @@ export default function activate(orca: OrcaWorkerApi): () => void {
     return refreshSnapshot(true)
   })
 
+  orca.panels.handle('settings.setLanguage', async ({ language }) => {
+    const next = language === 'ko' || language === 'en' || language === 'auto' ? language : 'auto'
+    await orca.settings.set('language', next)
+    await orca.storage.delete(CACHE_KEY)
+    return refreshSnapshot(true)
+  })
+
   orca.panels.handle('replay.load', async (params) => {
-    return loadReplay(params)
+    const config = await readConfig(orca)
+    return loadReplay(params, { locale: config.locale })
   })
 
   orca.panels.handle('inbox.load', async ({ limit }) => {
-    const cached = (await orca.storage.get(SNAPSHOT_KEY)) as DashboardSnapshot | null
-    return loadInbox(cached, limit ?? 40)
+    const [cached, config] = await Promise.all([
+      orca.storage.get(SNAPSHOT_KEY) as Promise<DashboardSnapshot | null>,
+      readConfig(orca)
+    ])
+    return loadInbox(cached, limit ?? 40, { locale: config.locale })
   })
 
   orca.panels.handle('commits.load', async ({ workspacePath, workspaceLabel, limit }) => {
     const config = await readConfig(orca)
-    return loadCommits({
-      workspacePath,
-      workspaceLabel,
-      limit,
-      jiraProjectKeys: config.jiraProjectKeys,
-      ignoredKeyPrefixes: config.ignoredKeyPrefixes,
-      docIdPrefixes: config.docIdPrefixes,
-      confluenceBaseUrl: config.confluenceBaseUrl
-    })
+    return loadCommits(
+      {
+        workspacePath,
+        workspaceLabel,
+        limit,
+        jiraProjectKeys: config.jiraProjectKeys,
+        ignoredKeyPrefixes: config.ignoredKeyPrefixes,
+        docIdPrefixes: config.docIdPrefixes,
+        confluenceBaseUrl: config.confluenceBaseUrl
+      },
+      { locale: config.locale }
+    )
   })
 
   orca.panels.handle('commits.detail', async ({ workspacePath, hash }) => {
@@ -489,6 +506,7 @@ export default function activate(orca: OrcaWorkerApi): () => void {
       readConfig(orca)
     ])
     return loadResources(cached, {
+      locale: config.locale,
       thresholds: {
         cpuAlertThresholdPct: config.cpuAlertThresholdPct,
         sessionMemoryAlertMb: config.sessionMemoryAlertMb,

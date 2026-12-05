@@ -1,37 +1,88 @@
-# Session & Issue Dashboard (Orca Plugin)
+# Orca Session Hub (`Session & Issue Dashboard`)
 
-Orca 워크스페이스와 멀티 에이전트 세션이 어떤 **Jira 티켓, GitHub 이슈·PR, Confluence 페이지, 문서(Notion·Google Docs·사용자 정의 문서 ID)**를 다루고 있는지 한눈에 추적하는 독립 Orca 오른쪽 사이드바 플러그인입니다.
+**English** | [한국어](README.ko.md)
 
-## 주요 기능 (6개 탭)
+A standalone right-sidebar plugin for [Orca](https://orca.ai) that tracks every workspace and multi-agent session alongside its linked **Jira tickets, GitHub issues & PRs, Confluence pages, and external/custom documents (Notion, Google Docs, custom doc IDs)**.
 
-1. **워크스페이스**: 전체 워크스페이스 카드(상태·메모·읽음/안읽음·이름 변경·참조 추가/제거·설치된 에이전트 빠른 실행)와 소속 세션 카드
-2. **이슈별 (이슈·문서)**: Jira 티켓, GitHub 이슈·PR, Confluence 페이지, 문서 ID 기준으로 참여 세션을 묶어 표시
-3. **메시지**: Orca 오케스트레이션 메시지함(`orca orchestration inbox`)과 감독 워커 현황
-4. **다시보기**: 채팅·터미널 세션 대화 기록 재생(`orca agent read`, 도구 호출 표시 토글)
-5. **커밋**: 워크스페이스별 최근 Git 커밋 목록과 변경 파일 통계(`git show --stat`)
-6. **자원**: Orca 앱 및 워크스페이스·세션별 CPU·메모리 진단과 임계치 초과 경고
+## Screenshots
 
-## 설치
+### Workspaces (Dark & Light Themes)
+
+| Workspaces (Dark) | Workspaces (Light) |
+| :---: | :---: |
+| <img src="docs/screenshots/en/workspaces-dark.png" alt="Workspaces tab in dark theme" width="320" /> | <img src="docs/screenshots/en/workspaces-light.png" alt="Workspaces tab in light theme" width="320" /> |
+
+### Issues & Docs, Messages, and Commits
+
+| Issues & Docs | Messages (Notification Stack) | Commits (Git Graph) |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/en/issues-dark.png" alt="Issues and Docs tab" width="260" /> | <img src="docs/screenshots/en/messages-dark.png" alt="Messages notification center tab" width="260" /> | <img src="docs/screenshots/en/commits-dark.png" alt="Commits Git Graph tab" width="260" /> |
+
+## Features (6 Tabs)
+
+1. **Workspaces**: Full workspace overview with status, notes, unread toggle, rename, manual issue/document pin & unpin, installed-agent quick launch, and live session cards (chat + terminal).
+2. **Issues & Docs**: Collapsible Jira-style list grouping active and completed/other items across Jira tickets, GitHub issues & PRs, Confluence pages, Notion/Google Docs links, and custom document IDs, with nested participating sessions.
+3. **Messages**: Orca orchestration inbox (`orca orchestration inbox`) and active worker table (`worker-list`), displayed as a thread-grouped notification stack with unread tracking and one-click mark-all-read.
+4. **Replay**: Read and replay chat or terminal session transcripts (`orca agent read` with terminal screen fallback) with a tool-call visibility toggle.
+5. **Commits**: Per-workspace Git commit graph (`git log`) showing HEAD/branch refs, merge curves, extracted issue tags, and expandable commit details with structured changed-file stats (`M`/`A`/`D`, `+add`/`-del`).
+6. **Resources**: Orca app and per-workspace/session CPU & memory diagnostics (`orca diagnostics memory`) with configurable high-usage alert thresholds.
+
+## Installation
+
+Install directly from GitHub via the Orca CLI:
 
 ```sh
 orca plugin install jkaae93/orca-session-hub
 ```
 
-설치 시 `trusted-worker` 권한 승인을 안내하며, 승인 후 오른쪽 사이드바에 `Session & Issue Dashboard` 패널이 추가됩니다.
+When prompted during installation, review and approve the `trusted-worker` capability request. Once enabled, **Session & Issue Dashboard** appears in Orca's right sidebar and status bar.
 
-## 설정 (`Settings → Plugins → Session & Issue Dashboard`)
+### Local Development Install
 
-| 설정 | 설명 |
-|---|---|
-| `jiraProjectKeys` | 감지할 Jira 프로젝트 키 목록(쉼표 구분, 예: `ENG, PLAT`). 비워 두면 자동 감지 |
-| `ignoredKeyPrefixes` | Jira 키로 오인하지 않도록 제외할 접두어(예: `API, REQ, SCR`) |
-| `docIdPrefixes` | 문서 전용 세션에서 추적할 문서 ID 접두어(예: `RFC, ADR, PRD, C`) |
-| `jiraSiteId` | Orca에 여러 Jira 사이트가 연결된 경우 사용할 사이트 ID |
-| `confluenceBaseUrl` | Confluence 기본 URL(예: `https://example.atlassian.net/wiki`). 패널 상단의 Confluence 연동 버튼에서 이메일·API 토큰(또는 PAT)을 OS 키체인에 암호화 저장할 수 있음 |
-| `quickLaunchAgents` | 워크스페이스 관리 패널에 표시할 에이전트 ID 목록. 비워 두면 `orca agent installed`로 자동 감지 |
-| `cpuAlertThresholdPct` / `sessionMemoryAlertMb` / `appMemoryAlertMb` | 자원 탭 고부하 경고 임계치 |
+```sh
+git clone https://github.com/jkaae93/orca-session-hub.git
+cd orca-session-hub
+orca plugin dev watch .
+```
 
-## 개발 및 배포
+## Settings
+
+Configure in **Orca → Settings → Plugins → Session & Issue Dashboard**:
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `language` | `"auto"` | Display language for the panel UI and status bar: `auto` (system locale), `en` (English), or `ko` (Korean). You can also switch languages on the fly using the `EN` / `KO` button in the panel header. |
+| `jiraProjectKeys` | `""` | Comma-separated Jira project keys to track (e.g. `ENG, PLAT`). Leave empty to auto-detect standard Jira key patterns. |
+| `ignoredKeyPrefixes` | `""` | Comma-separated prefixes to ignore so they are not mistaken for Jira keys (e.g. `API, REQ, SCR`). Common technical acronyms (`UTF`, `HTTP`, etc.) are ignored automatically. |
+| `docIdPrefixes` | `""` | Comma-separated custom document ID prefixes tracked separately from Jira (e.g. `RFC, ADR, PRD, C`). Useful for documentation-only sessions. |
+| `jiraSiteId` | `""` | Optional Jira site ID when multiple Jira sites are connected in Orca. |
+| `enableJiraLookup` | `true` | Fetch Jira ticket titles, statuses, and assignees via `orca jira issue`. |
+| `enableGithubLookup` | `true` | Fetch GitHub issue and PR metadata via the `gh` CLI. |
+| `enableConfluenceLookup` | `true` | Resolve Confluence page title, space, and status via REST API when a Confluence URL or `CONF-<pageId>` is detected. |
+| `confluenceBaseUrl` | `""` | Base Confluence URL (e.g. `https://example.atlassian.net/wiki`). Enables automatic link generation for `CONF-<pageId>` keys. |
+| `quickLaunchAgents` | `""` | Comma-separated agent IDs shown in the workspace quick-launch panel (e.g. `claude, codex`). Leave empty to auto-detect via `orca agent installed`. |
+| `enableCliEnrichment` | `true` | Enrich workspaces and sessions using `orca agent list` and `orca worktree ps`. |
+| `includeDoneSessions` | `true` | Include completed (`done`) sessions alongside active and waiting sessions. |
+| `cacheTtlSeconds` | `180` | Metadata cache TTL in seconds (`15`–`1800`) for Jira, GitHub, and Confluence lookups. |
+| `cpuAlertThresholdPct` | `100` | Session CPU percentage threshold for resource alerts (`20`–`800`). |
+| `sessionMemoryAlertMb` | `1024` | Per-session memory threshold in MB for resource alerts (`128`–`16384`). |
+| `appMemoryAlertMb` | `3072` | Total Orca app memory threshold in MB for resource alerts (`512`–`32768`). |
+
+## Confluence & Document Integrations
+
+- **Confluence**: Click the book icon in the top-right header of the panel to save your Confluence Base URL, optional email (for Atlassian Cloud Basic Auth), and API token or PAT. Credentials are stored encrypted in your OS keychain via Orca's `secrets:own` capability and are never written to plain-text settings.
+- **Notion & Google Docs**: Any `notion.so`, `notion.site`, or `docs.google.com` URL found in session titles, messages, or pinned workspace links is automatically surfaced as a document item.
+- **Custom Document IDs**: Configure `docIdPrefixes` (e.g. `RFC, ADR, PRD`) to track document-only sessions without polluting Jira issue lists.
+
+## Requirements & Permissions
+
+- **Orca**: `>= 1.4.248`
+- **Optional CLIs**: `gh` (for GitHub issue/PR lookup), `git` (for Commits tab)
+- **Execution Mode**: `trusted-worker`
+- **Capabilities**: `storage:own`, `settings:own`, `secrets:own`, `agent:read`, `workspace:read`, `workspace:write`
+- **Theme**: Automatically adapts to Orca's light and dark themes with zero external network asset dependencies.
+
+## Development
 
 ```sh
 orca plugin types .
@@ -41,10 +92,6 @@ orca plugin check .
 orca plugin dev watch .
 ```
 
-공개 배포:
-```sh
-git init && git add . && git commit -m "chore: initial release v0.3.0"
-git tag -a v0.3.0 -m v0.3.0
-git push -u origin main --tags
-gh repo edit <owner>/<repo> --add-topic orca-plugin
-```
+## License
+
+[MIT](LICENSE)

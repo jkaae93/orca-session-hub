@@ -1,4 +1,5 @@
 // Interactive Orca HTML panel client bridging the Stitch UI to the plugin worker.
+import { getStrings, resolveLocale, type Locale } from './i18n'
 import { renderPanelHtml, type PanelUiState, type TabKey } from './panel-render'
 import type {
   ActionResult,
@@ -37,6 +38,7 @@ const PREFS_KEY = 'panel_ui_prefs_v1'
 
 const state: PanelUiState = {
   tab: 'workspaces',
+  locale: resolveLocale('auto'),
   snapshot: null,
   loading: false,
   busy: false,
@@ -64,6 +66,8 @@ const state: PanelUiState = {
   inboxLoading: false,
   inboxQuery: '',
   expandedMessageIds: {},
+  readMessageIds: {},
+  collapsedIssueGroups: {},
 
   replay: null,
   replayLoading: false,
@@ -83,8 +87,19 @@ const state: PanelUiState = {
 
 const root = document.getElementById('app')!
 
+function currentLocale(): Locale {
+  return state.locale ?? state.snapshot?.locale ?? resolveLocale('auto')
+}
+
+function syncLocaleFromSnapshot(snap: DashboardSnapshot | null): void {
+  if (snap?.locale) {
+    state.locale = snap.locale
+    document.documentElement.lang = snap.locale
+  }
+}
+
 function getOrca(): OrcaFrameBridge {
-  if (!window.orca) throw new Error('Orca frame API를 찾을 수 없습니다.')
+  if (!window.orca) throw new Error(getStrings(currentLocale()).noFrameApi)
   return window.orca
 }
 
@@ -94,6 +109,7 @@ function savePrefs(): void {
   void api.storage
     .set(PREFS_KEY, {
       tab: state.tab,
+      locale: state.locale,
       stateFilter: state.stateFilter,
       repoFilter: state.repoFilter,
       hideEmptyWorkspaces: state.hideEmptyWorkspaces,
@@ -147,6 +163,7 @@ async function loadDashboard(refresh: boolean): Promise<void> {
       { refresh },
       { timeoutMs: 60_000 }
     )
+    syncLocaleFromSnapshot(state.snapshot)
     state.error = null
   } catch (e) {
     state.error = (e as Error).message
@@ -251,7 +268,7 @@ async function loadCommitDetail(hash: string): Promise<void> {
       hash
     })
   } catch (e) {
-    state.commitDetail = { hash, body: (e as Error).message, stat: '' }
+    state.commitDetail = { hash, body: (e as Error).message, stat: '', files: [] }
   } finally {
     state.commitDetailLoading = false
     render()
@@ -352,6 +369,30 @@ root.addEventListener('click', (event) => {
     return
   }
 
+  if (action === 'toggle-locale') {
+    const next: Locale = currentLocale() === 'ko' ? 'en' : 'ko'
+    state.locale = next
+    document.documentElement.lang = next
+    savePrefs()
+    render()
+    void (async () => {
+      try {
+        state.snapshot = await getOrca().plugin.request<DashboardSnapshot>(
+          'settings.setLanguage',
+          { language: next },
+          { timeoutMs: 30_000 }
+        )
+        syncLocaleFromSnapshot(state.snapshot)
+        render()
+        if (state.tab === 'messages' && state.inbox) void loadInbox()
+        if (state.tab === 'resources' && state.resources) void loadResources()
+      } catch {
+        // Keep optimistic locale toggle in the panel if worker update fails.
+      }
+    })()
+    return
+  }
+
   if (action === 'toggle-confluence-auth') {
     state.showConfluenceAuth = !state.showConfluenceAuth
     state.confNotice = null
@@ -368,7 +409,7 @@ root.addEventListener('click', (event) => {
         state.snapshot = await getOrca().plugin.request<DashboardSnapshot>('confluence.clearAuth', {})
         state.confEmailDraft = ''
         state.confTokenDraft = ''
-        state.confNotice = { text: 'Confluence 인증 정보를 삭제했습니다.', tone: 'warning' }
+        state.confNotice = { text: getStrings(currentLocale()).confClearedNotice, tone: 'warning' }
       } catch (e) {
         state.confNotice = { text: (e as Error).message, tone: 'danger' }
       }
@@ -471,9 +512,10 @@ root.addEventListener('click', (event) => {
           selector: ws.selector,
           agent
         })
+        const t = getStrings(currentLocale())
         state.wsNotice = {
           workspaceId: ws.id,
-          text: res.detail ?? (res.ok ? `${agent} 세션을 시작했습니다.` : '실행에 실패했습니다.'),
+          text: res.detail ?? (res.ok ? t.agentLaunched(agent) : t.launchFailed),
           tone: res.ok ? 'success' : 'warning'
         }
       } catch (e) {
@@ -495,9 +537,10 @@ root.addEventListener('click', (event) => {
           terminalId: session.terminalId,
           kind: session.kind
         })
+        const t = getStrings(currentLocale())
         state.cardNotice = {
           sessionId: session.id,
-          text: res.detail ?? (res.ok ? '세션으로 이동했습니다.' : '이동하지 못했습니다.'),
+          text: res.detail ?? (res.ok ? t.sessionFocused : t.sessionFocusFailed),
           tone: res.ok ? 'accent' : 'warning'
         }
       } catch (e) {
@@ -555,6 +598,23 @@ root.addEventListener('click', (event) => {
     const id = target.dataset.msgId
     if (!id) return
     state.expandedMessageIds[id] = !state.expandedMessageIds[id]
+    state.readMessageIds[id] = true
+    render()
+    return
+  }
+
+  if (action === 'mark-all-read') {
+    for (const m of state.inbox?.messages ?? []) {
+      state.readMessageIds[m.id] = true
+    }
+    render()
+    return
+  }
+
+  if (action === 'toggle-issue-group') {
+    const key = target.dataset.groupKey
+    if (!key) return
+    state.collapsedIssueGroups[key] = !state.collapsedIssueGroups[key]
     render()
     return
   }
@@ -700,7 +760,7 @@ root.addEventListener('submit', (event) => {
           apiToken: state.confTokenDraft
         })
         state.confTokenDraft = ''
-        state.confNotice = { text: 'Confluence 설정을 저장했습니다.', tone: 'success' }
+        state.confNotice = { text: getStrings(currentLocale()).confSavedNotice, tone: 'success' }
       } catch (e) {
         state.confNotice = { text: (e as Error).message, tone: 'danger' }
       }
@@ -739,7 +799,7 @@ root.addEventListener('submit', (event) => {
           selector: ws.selector,
           comment: draft.comment
         })
-        state.wsNotice = { workspaceId: wsId, text: '메모를 저장했습니다.', tone: 'success' }
+        state.wsNotice = { workspaceId: wsId, text: getStrings(currentLocale()).noteSaved, tone: 'success' }
       } catch (e) {
         state.wsNotice = { workspaceId: wsId, text: (e as Error).message, tone: 'danger' }
       }
@@ -757,7 +817,7 @@ root.addEventListener('submit', (event) => {
           selector: ws.selector,
           name
         })
-        state.wsNotice = { workspaceId: wsId, text: '워크스페이스 이름을 변경했습니다.', tone: 'success' }
+        state.wsNotice = { workspaceId: wsId, text: getStrings(currentLocale()).wsRenamed, tone: 'success' }
       } catch (e) {
         state.wsNotice = { workspaceId: wsId, text: (e as Error).message, tone: 'danger' }
       }
@@ -775,7 +835,7 @@ root.addEventListener('submit', (event) => {
           ref
         })
         state.wsDrafts[wsId] = { ...draft, ref: '' }
-        state.wsNotice = { workspaceId: wsId, text: `${ref} 참조를 추가했습니다.`, tone: 'success' }
+        state.wsNotice = { workspaceId: wsId, text: getStrings(currentLocale()).refAdded(ref), tone: 'success' }
       } catch (e) {
         state.wsNotice = { workspaceId: wsId, text: (e as Error).message, tone: 'danger' }
       }
@@ -792,6 +852,7 @@ async function boot(): Promise<void> {
   try {
     const saved = (await api.storage.get(PREFS_KEY)) as Partial<{
       tab: TabKey
+      locale: Locale
       stateFilter: string
       repoFilter: string
       hideEmptyWorkspaces: boolean
@@ -799,6 +860,10 @@ async function boot(): Promise<void> {
     }> | null
     if (saved) {
       if (saved.tab) state.tab = saved.tab
+      if (saved.locale === 'en' || saved.locale === 'ko') {
+        state.locale = saved.locale
+        document.documentElement.lang = saved.locale
+      }
       if (saved.stateFilter) state.stateFilter = saved.stateFilter
       if (saved.repoFilter) state.repoFilter = saved.repoFilter
       if (typeof saved.hideEmptyWorkspaces === 'boolean') {
@@ -814,6 +879,7 @@ async function boot(): Promise<void> {
 
   api.plugin.on('dashboard.changed', (next) => {
     state.snapshot = next as DashboardSnapshot
+    syncLocaleFromSnapshot(state.snapshot)
     render()
   })
   api.on('agent.status.changed', () => void loadDashboard(false))

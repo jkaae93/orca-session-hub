@@ -221,7 +221,7 @@ export function extractIssuesFromText(
       key: `Notion:${idTail}`,
       repo: null,
       url,
-      inferredTitle: decodeSlugTitle(slug) ?? 'Notion 문서',
+      inferredTitle: decodeSlugTitle(slug) ?? 'Notion Document',
       source
     })
   }

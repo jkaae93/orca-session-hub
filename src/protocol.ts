@@ -7,6 +7,10 @@ export type MatchSource = 'manual' | 'session' | 'linked' | 'branch' | 'workspac
 
 export type IssueStatusCategory = 'todo' | 'in-progress' | 'done' | 'unknown'
 
+export type Locale = 'en' | 'ko'
+
+export type LanguageSetting = 'auto' | 'en' | 'ko'
+
 export type SessionState = 'working' | 'blocked' | 'waiting' | 'done' | 'unknown'
 
 export type WorkspaceStatus = 'todo' | 'in-progress' | 'in-review' | 'completed' | string
@@ -77,6 +81,7 @@ export interface IssueGroup {
 
 export interface DashboardSnapshot {
   generatedAt: number
+  locale?: Locale
   workspaces: WorkspaceRecord[]
   sessions: SessionRecord[]
   issueGroups: IssueGroup[]
@@ -145,6 +150,8 @@ export interface InboxSnapshot {
 export interface CommitRow {
   hash: string
   shortHash: string
+  parents: string[]
+  refs: string[]
   author: string
   date: string
   subject: string
@@ -159,10 +166,18 @@ export interface CommitsSnapshot {
   warning?: string
 }
 
+export interface CommitFileChange {
+  status: string
+  path: string
+  added: number | null
+  deleted: number | null
+}
+
 export interface CommitDetail {
   hash: string
   body: string
   stat: string
+  files: CommitFileChange[]
 }
 
 export interface ResourceSessionRow {
@@ -280,6 +295,11 @@ declare module 'orca' {
     /** Clears stored Confluence API credentials from Orca secrets. */
     'confluence.clearAuth': {
       input: Record<string, never>
+      output: DashboardSnapshot
+    }
+    /** Updates the plugin's display language setting (auto, en, or ko). */
+    'settings.setLanguage': {
+      input: { language: LanguageSetting }
       output: DashboardSnapshot
     }
     /** Loads transcript entries for a session (chat or terminal). */

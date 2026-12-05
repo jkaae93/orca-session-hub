@@ -1,5 +1,6 @@
 // Pure, XSS-safe HTML renderer implementing the Stitch "Orca IDE Sidebar" design system.
-import { iconSvg } from './icons'
+import { formatRelativeTimeLocalized, getStrings, resolveLocale, type Locale, type UiStrings } from './i18n'
+import { agentIconSvg, iconSvg, resolveAgentProvider } from './icons'
 import type {
   CommitDetail,
   CommitsSnapshot,
@@ -20,6 +21,7 @@ export type TabKey = 'workspaces' | 'issues' | 'messages' | 'replay' | 'commits'
 
 export interface PanelUiState {
   tab: TabKey
+  locale?: Locale
   snapshot: DashboardSnapshot | null
   loading: boolean
   busy: boolean
@@ -49,6 +51,8 @@ export interface PanelUiState {
   inboxLoading: boolean
   inboxQuery: string
   expandedMessageIds: Record<string, boolean>
+  readMessageIds: Record<string, boolean>
+  collapsedIssueGroups: Record<string, boolean>
 
   replay: ReplaySnapshot | null
   replayLoading: boolean
@@ -75,13 +79,16 @@ export function esc(value: string | null | undefined): string {
     .replace(/'/g, '&#39;')
 }
 
-export function formatRelativeTime(ms: number | null | undefined, now = Date.now()): string {
-  if (!ms || !Number.isFinite(ms)) return '-'
-  const diffSec = Math.max(0, Math.floor((now - ms) / 1000))
-  if (diffSec < 45) return '방금 전'
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}분 전`
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}시간 전`
-  return `${Math.floor(diffSec / 86400)}일 전`
+export function formatRelativeTime(
+  ms: number | null | undefined,
+  now = Date.now(),
+  locale: Locale = 'en'
+): string {
+  return formatRelativeTimeLocalized(ms, locale, now)
+}
+
+function getStateLocale(state: PanelUiState): Locale {
+  return state.locale ?? state.snapshot?.locale ?? resolveLocale('auto')
 }
 
 function formatIsoShort(iso: string): string {
@@ -97,15 +104,12 @@ function isActiveState(state: SessionState): boolean {
   return state === 'working' || state === 'waiting' || state === 'blocked'
 }
 
-const WS_STATUS_LABEL: Record<string, string> = {
-  todo: '할 일',
-  'in-progress': '진행 중',
-  'in-review': '리뷰 중',
-  completed: '완료'
+function wsStatusLabel(status: string, t: UiStrings): string {
+  return (t.wsStatus as Record<string, string>)[status] ?? status
 }
 
-function wsStatusBadge(status: string): string {
-  const label = WS_STATUS_LABEL[status] ?? status
+function wsStatusBadge(status: string, t: UiStrings): string {
+  const label = wsStatusLabel(status, t)
   if (status === 'in-progress') {
     return `<span class="icon-badge icon-badge-md tone-success" title="${esc(label)}" aria-label="${esc(label)}">${iconSvg('play_circle', 'md')}</span>`
   }
@@ -118,55 +122,54 @@ function wsStatusBadge(status: string): string {
   return `<span class="icon-badge icon-badge-md tone-neutral" title="${esc(label)}" aria-label="${esc(label)}">${iconSvg('radio_button_unchecked', 'md')}</span>`
 }
 
-function sessionStateBadge(state: SessionState): string {
+function sessionStateBadge(state: SessionState, t: UiStrings): string {
+  const label = t.sessionState[state] ?? t.sessionState.unknown
   if (state === 'working') {
-    return `<span class="icon-badge icon-badge-sm tone-success" title="작업 중" aria-label="작업 중">${iconSvg('play_circle', 'sm')}</span>`
+    return `<span class="icon-badge icon-badge-sm tone-success" title="${esc(label)}" aria-label="${esc(label)}">${iconSvg('play_circle', 'sm')}</span>`
   }
   if (state === 'blocked') {
-    return `<span class="icon-badge icon-badge-sm tone-error" title="막힘" aria-label="막힘">${iconSvg('error', 'sm')}</span>`
+    return `<span class="icon-badge icon-badge-sm tone-error" title="${esc(label)}" aria-label="${esc(label)}">${iconSvg('error', 'sm')}</span>`
   }
   if (state === 'waiting') {
-    return `<span class="icon-badge icon-badge-sm tone-warning" title="입력 대기" aria-label="입력 대기">${iconSvg('hourglass_top', 'sm')}</span>`
+    return `<span class="icon-badge icon-badge-sm tone-warning" title="${esc(label)}" aria-label="${esc(label)}">${iconSvg('hourglass_top', 'sm')}</span>`
   }
   if (state === 'done') {
-    return `<span class="icon-badge icon-badge-sm tone-neutral" title="완료" aria-label="완료">${iconSvg('check_circle', 'sm')}</span>`
+    return `<span class="icon-badge icon-badge-sm tone-neutral" title="${esc(label)}" aria-label="${esc(label)}">${iconSvg('check_circle', 'sm')}</span>`
   }
-  return `<span class="icon-badge icon-badge-sm tone-neutral" title="미확인" aria-label="미확인">${iconSvg('radio_button_unchecked', 'sm')}</span>`
-}
-
-function agentIconName(agent: string): string {
-  const lower = agent.toLowerCase()
-  if (lower.includes('codex') || lower.includes('cursor') || lower.includes('opencode')) return 'code'
-  if (lower.includes('antigravity') || lower.includes('agy') || lower.includes('muse')) {
-    return 'auto_awesome'
-  }
-  return 'smart_toy'
+  return `<span class="icon-badge icon-badge-sm tone-neutral" title="${esc(label)}" aria-label="${esc(label)}">${iconSvg('radio_button_unchecked', 'sm')}</span>`
 }
 
 function agentBadge(agent: string): string {
-  return `<span class="icon-badge icon-badge-sm tone-secondary" title="${esc(agent)}" aria-label="${esc(agent)}">${iconSvg(agentIconName(agent), 'sm')}</span>`
+  const provider = resolveAgentProvider(agent)
+  return `<span class="icon-badge icon-badge-sm agent-provider-${provider}" title="${esc(agent)}" aria-label="${esc(agent)}">${agentIconSvg(agent, 'sm')}</span>`
 }
 
-function kindBadge(kind: 'chat' | 'terminal'): string {
-  const label = kind === 'chat' ? '채팅' : '터미널'
+function agentInlineIcon(agent: string): string {
+  const provider = resolveAgentProvider(agent)
+  return `<span class="agent-inline-glyph agent-color-${provider}" title="${esc(agent)}" aria-hidden="true">${agentIconSvg(agent, 'sm')}</span>`
+}
+
+function kindBadge(kind: 'chat' | 'terminal', t: UiStrings): string {
+  const label = kind === 'chat' ? t.kindChat : t.kindTerminal
   const icon = kind === 'chat' ? 'chat_bubble' : 'terminal'
-  return `<span class="icon-badge icon-badge-sm tone-neutral" title="${label}" aria-label="${label}">${iconSvg(icon, 'sm')}</span>`
+  return `<span class="icon-badge icon-badge-sm tone-neutral" title="${esc(label)}" aria-label="${esc(label)}">${iconSvg(icon, 'sm')}</span>`
 }
 
-function issueKindBadge(kind: IssueRef['kind']): string {
+function issueKindBadge(kind: IssueRef['kind'], t: UiStrings): string {
+  const label = t.issueKind[kind]
   if (kind === 'jira') {
-    return `<span class="icon-badge icon-badge-sm tone-secondary" title="Jira" aria-label="Jira">${iconSvg('assignment', 'sm')}</span>`
+    return `<span class="icon-badge icon-badge-sm tone-secondary" title="${esc(label)}" aria-label="${esc(label)}">${iconSvg('assignment', 'sm')}</span>`
   }
   if (kind === 'github-pr') {
-    return `<span class="icon-badge icon-badge-sm tone-secondary" title="GitHub PR" aria-label="GitHub PR">${iconSvg('merge_type', 'sm')}</span>`
+    return `<span class="icon-badge icon-badge-sm tone-secondary" title="${esc(label)}" aria-label="${esc(label)}">${iconSvg('merge_type', 'sm')}</span>`
   }
   if (kind === 'confluence') {
-    return `<span class="icon-badge icon-badge-sm tone-primary" title="Confluence" aria-label="Confluence">${iconSvg('menu_book', 'sm')}</span>`
+    return `<span class="icon-badge icon-badge-sm tone-primary" title="${esc(label)}" aria-label="${esc(label)}">${iconSvg('menu_book', 'sm')}</span>`
   }
   if (kind === 'doc') {
-    return `<span class="icon-badge icon-badge-sm tone-neutral" title="문서" aria-label="문서">${iconSvg('description', 'sm')}</span>`
+    return `<span class="icon-badge icon-badge-sm tone-neutral" title="${esc(label)}" aria-label="${esc(label)}">${iconSvg('description', 'sm')}</span>`
   }
-  return `<span class="icon-badge icon-badge-sm tone-secondary" title="GitHub 이슈" aria-label="GitHub 이슈">${iconSvg('adjust', 'sm')}</span>`
+  return `<span class="icon-badge icon-badge-sm tone-secondary" title="${esc(label)}" aria-label="${esc(label)}">${iconSvg('adjust', 'sm')}</span>`
 }
 
 function issueStatusBadge(status: string | null, category: IssueStatusCategory): string {
@@ -186,18 +189,18 @@ function issueStatusBadge(status: string | null, category: IssueStatusCategory):
   return `<span class="icon-badge icon-badge-sm ${tone}" title="${esc(status)}" aria-label="${esc(status)}">${iconSvg(icon, 'sm')}</span>`
 }
 
-const SOURCE_META: Record<MatchSource, { label: string; icon: string }> = {
-  manual: { label: '수동 지정', icon: 'push_pin' },
-  session: { label: '세션 감지', icon: 'sensors' },
-  linked: { label: '워크스페이스 링크', icon: 'link' },
-  branch: { label: '브랜치', icon: 'commit' },
-  workspace: { label: '워크스페이스 추정', icon: 'folder_open' }
+const SOURCE_ICON: Record<MatchSource, string> = {
+  manual: 'push_pin',
+  session: 'sensors',
+  linked: 'link',
+  branch: 'commit',
+  workspace: 'folder_open'
 }
 
-function issueSourceBadge(source: MatchSource): string {
-  const meta = SOURCE_META[source]
+function issueSourceBadge(source: MatchSource, t: UiStrings): string {
+  const label = t.matchSource[source]
   const tone = source === 'workspace' ? 'tone-warning' : 'tone-neutral'
-  return `<span class="icon-badge icon-badge-sm ${tone}" title="${esc(meta.label)}" aria-label="${esc(meta.label)}">${iconSvg(meta.icon, 'sm')}</span>`
+  return `<span class="icon-badge icon-badge-sm ${tone}" title="${esc(label)}" aria-label="${esc(label)}">${iconSvg(SOURCE_ICON[source], 'sm')}</span>`
 }
 
 function matchesSearchSession(session: SessionRecord, q: string): boolean {
@@ -284,6 +287,7 @@ function filterIssueGroups(groups: IssueGroup[], state: PanelUiState): IssueGrou
 
 function renderIssueChip(
   issue: IssueRef,
+  t: UiStrings,
   removeAttrs?: string
 ): string {
   const keyEl = issue.url
@@ -294,47 +298,53 @@ function renderIssueChip(
     <div class="issue-chip-box">
       <div class="row-between">
         <div class="row-wrap">
-          ${issueKindBadge(issue.kind)}
+          ${issueKindBadge(issue.kind, t)}
           ${keyEl}
           ${issueStatusBadge(issue.status, issue.statusCategory)}
-          ${issueSourceBadge(issue.source)}
+          ${issueSourceBadge(issue.source, t)}
         </div>
         ${
           removeAttrs
-            ? `<button type="button" class="icon-btn icon-btn-ghost" title="연결 해제" aria-label="${esc(issue.key)} 연결 해제" ${removeAttrs}>${iconSvg('close', 'sm')}</button>`
+            ? `<button type="button" class="icon-btn icon-btn-ghost" title="${esc(t.unlink)}" aria-label="${esc(t.unlinkAria(issue.key))}" ${removeAttrs}>${iconSvg('close', 'sm')}</button>`
             : ''
         }
       </div>
       ${issue.title ? `<p class="body-sm">${esc(issue.title)}</p>` : ''}
-      ${issue.assignee ? `<span class="body-sm body-muted">담당자: ${esc(issue.assignee)}</span>` : ''}
+      ${issue.assignee ? `<span class="body-sm body-muted">${esc(t.assigneeLabel(issue.assignee))}</span>` : ''}
     </div>
   `
 }
 
-function renderSessionCard(session: SessionRecord, state: PanelUiState, now: number): string {
+function renderSessionCard(
+  session: SessionRecord,
+  state: PanelUiState,
+  now: number,
+  locale: Locale,
+  t: UiStrings
+): string {
   const isLinking = state.editingSessionId === session.id
   const pinDraft = state.pinDrafts[session.id] ?? ''
   const canFocus = Boolean(session.terminalId || session.workspaceId || session.workspacePath)
-  const focusTitle = session.terminalId ? '터미널로 이동' : '워크스페이스 열기'
+  const focusTitle = session.terminalId ? t.focusTerminal : t.openWorkspace
   const localNote = state.cardNotice?.sessionId === session.id ? state.cardNotice : null
 
   return `
     <article class="session-card">
       <div class="row-between">
         <div class="row-inline" style="flex:1">
-          ${sessionStateBadge(session.state)}
+          ${sessionStateBadge(session.state, t)}
           ${agentBadge(session.agent)}
-          ${kindBadge(session.kind)}
+          ${kindBadge(session.kind, t)}
           <h3 class="title-sm truncate" title="${esc(session.title)}">${esc(session.title)}</h3>
         </div>
         <div class="row-inline" style="flex-shrink:0">
           ${
             canFocus
-              ? `<button type="button" class="icon-btn icon-btn-ghost" title="${focusTitle}" aria-label="${focusTitle}" data-action="focus-session" data-session-id="${esc(session.id)}">${iconSvg('open_in_new', 'sm')}</button>`
+              ? `<button type="button" class="icon-btn icon-btn-ghost" title="${esc(focusTitle)}" aria-label="${esc(focusTitle)}" data-action="focus-session" data-session-id="${esc(session.id)}">${iconSvg('open_in_new', 'sm')}</button>`
               : ''
           }
-          <button type="button" class="icon-btn icon-btn-ghost" title="다시보기" aria-label="다시보기" data-action="open-replay" data-session-id="${esc(session.id)}">${iconSvg('history', 'sm')}</button>
-          <button type="button" class="icon-btn icon-btn-ghost ${isLinking ? 'icon-btn-active' : ''}" title="이슈 연결" aria-label="이슈 연결" data-action="toggle-session-link" data-session-id="${esc(session.id)}">${iconSvg('link', 'sm')}</button>
+          <button type="button" class="icon-btn icon-btn-ghost" title="${esc(t.replayTitle)}" aria-label="${esc(t.replayTitle)}" data-action="open-replay" data-session-id="${esc(session.id)}">${iconSvg('history', 'sm')}</button>
+          <button type="button" class="icon-btn icon-btn-ghost ${isLinking ? 'icon-btn-active' : ''}" title="${esc(t.linkIssueTitle)}" aria-label="${esc(t.linkIssueTitle)}" data-action="toggle-session-link" data-session-id="${esc(session.id)}">${iconSvg('link', 'sm')}</button>
         </div>
       </div>
 
@@ -344,20 +354,21 @@ function renderSessionCard(session: SessionRecord, state: PanelUiState, now: num
               .map((issue) =>
                 renderIssueChip(
                   issue,
+                  t,
                   issue.source === 'manual'
                     ? `data-action="unpin-issue" data-session-id="${esc(session.id)}" data-issue-id="${esc(issue.id)}"`
                     : undefined
                 )
               )
               .join('')}</div>`
-          : `<p class="body-sm body-muted tabular">연결된 이슈 없음 · ${esc(formatRelativeTime(session.updatedAt, now))}</p>`
+          : `<p class="body-sm body-muted tabular">${esc(t.noLinkedIssues)} · ${esc(formatRelativeTime(session.updatedAt, now, locale))}</p>`
       }
 
       ${
         isLinking
           ? `<form class="inline-form" data-form="pin-issue" data-session-id="${esc(session.id)}">
-              <input type="text" class="field-input" placeholder="ENG-142, owner/repo#12, Confluence/문서 URL" aria-label="이슈·문서 키 또는 URL" data-draft="pin" data-session-id="${esc(session.id)}" value="${esc(pinDraft)}" ${state.busy ? 'disabled' : ''}>
-              <button type="submit" class="icon-btn icon-btn-primary" title="고정" aria-label="고정" ${state.busy ? 'disabled' : ''}>${iconSvg('push_pin', 'sm')}</button>
+              <input type="text" class="field-input" placeholder="${esc(t.pinInputPlaceholder)}" aria-label="${esc(t.pinInputAria)}" data-draft="pin" data-session-id="${esc(session.id)}" value="${esc(pinDraft)}" ${state.busy ? 'disabled' : ''}>
+              <button type="submit" class="icon-btn icon-btn-primary" title="${esc(t.pinAction)}" aria-label="${esc(t.pinAction)}" ${state.busy ? 'disabled' : ''}>${iconSvg('push_pin', 'sm')}</button>
             </form>`
           : ''
       }
@@ -366,14 +377,20 @@ function renderSessionCard(session: SessionRecord, state: PanelUiState, now: num
 
       ${
         session.lastMessage
-          ? `<p class="body-sm body-muted truncate" title="${esc(session.lastMessage)}">최근 응답: ${esc(session.lastMessage)}</p>`
+          ? `<p class="body-sm body-muted truncate" title="${esc(session.lastMessage)}">${esc(t.latestMessage(session.lastMessage))}</p>`
           : ''
       }
     </article>
   `
 }
 
-function renderWorkspaceCard(ws: WorkspaceRecord, state: PanelUiState, now: number): string {
+function renderWorkspaceCard(
+  ws: WorkspaceRecord,
+  state: PanelUiState,
+  now: number,
+  locale: Locale,
+  t: UiStrings
+): string {
   const defaultExpanded = ws.isActive || ws.sessions.length > 0 || ws.unread
   const expanded =
     ws.id in state.expandedWorkspaces ? state.expandedWorkspaces[ws.id] : defaultExpanded
@@ -383,12 +400,12 @@ function renderWorkspaceCard(ws: WorkspaceRecord, state: PanelUiState, now: numb
     ws.repoName && ws.name && ws.repoName !== ws.name ? `${ws.repoName} / ${ws.name}` : ws.name
 
   const metaParts: string[] = []
-  if (ws.isActive) metaParts.push('현재')
-  if (ws.unread) metaParts.push('안읽음')
-  metaParts.push(WS_STATUS_LABEL[ws.workspaceStatus] ?? ws.workspaceStatus)
+  if (ws.isActive) metaParts.push(t.wsCurrent)
+  if (ws.unread) metaParts.push(t.wsUnread)
+  metaParts.push(wsStatusLabel(ws.workspaceStatus, t))
   if (ws.branch) metaParts.push(ws.branch)
-  metaParts.push(`세션 ${ws.sessions.length} (활성 ${activeCount})`)
-  metaParts.push(`터미널 ${ws.liveTerminalCount}`)
+  metaParts.push(t.wsSessionsMeta(ws.sessions.length, activeCount))
+  metaParts.push(t.wsTerminalsMeta(ws.liveTerminalCount))
 
   const draft = state.wsDrafts[ws.id] ?? { comment: ws.comment, name: ws.name, ref: '' }
   const localNote = state.wsNotice?.workspaceId === ws.id ? state.wsNotice : null
@@ -401,7 +418,7 @@ function renderWorkspaceCard(ws: WorkspaceRecord, state: PanelUiState, now: numb
             ${iconSvg(expanded ? 'expand_more' : 'chevron_right', 'md')}
             <span class="title-sm truncate">${esc(title)}</span>
           </div>
-          <span class="mono-sm body-muted" style="flex-shrink:0">${esc(formatRelativeTime(ws.lastActivityAt, now))}</span>
+          <span class="mono-sm body-muted" style="flex-shrink:0">${esc(formatRelativeTime(ws.lastActivityAt, now, locale))}</span>
         </div>
         <div class="section-meta-line">${esc(metaParts.join(' · '))}</div>
       </button>
@@ -411,48 +428,48 @@ function renderWorkspaceCard(ws: WorkspaceRecord, state: PanelUiState, now: numb
           ? `<div class="section-body">
               <div class="row-between">
                 <div class="row-wrap">
-                  ${ws.isPinned ? `<span class="icon-badge icon-badge-md tone-neutral" title="고정" aria-label="고정">${iconSvg('push_pin', 'md')}</span>` : ''}
-                  ${ws.isActive ? `<span class="icon-badge icon-badge-md tone-primary" title="현재" aria-label="현재">${iconSvg('radio_button_checked', 'md')}</span>` : ''}
-                  ${ws.unread ? `<span class="icon-badge icon-badge-md tone-secondary" title="안읽음" aria-label="안읽음">${iconSvg('mark_chat_unread', 'md')}</span>` : ''}
-                  ${wsStatusBadge(ws.workspaceStatus)}
+                  ${ws.isPinned ? `<span class="icon-badge icon-badge-md tone-neutral" title="${esc(t.wsPinned)}" aria-label="${esc(t.wsPinned)}">${iconSvg('push_pin', 'md')}</span>` : ''}
+                  ${ws.isActive ? `<span class="icon-badge icon-badge-md tone-primary" title="${esc(t.wsCurrent)}" aria-label="${esc(t.wsCurrent)}">${iconSvg('radio_button_checked', 'md')}</span>` : ''}
+                  ${ws.unread ? `<span class="icon-badge icon-badge-md tone-secondary" title="${esc(t.wsUnread)}" aria-label="${esc(t.wsUnread)}">${iconSvg('mark_chat_unread', 'md')}</span>` : ''}
+                  ${wsStatusBadge(ws.workspaceStatus, t)}
                 </div>
                 <div class="row-inline">
-                  <button type="button" class="icon-btn icon-btn-lg" title="열기" aria-label="열기" data-action="open-ws" data-ws-id="${esc(ws.id)}" ${state.busy ? 'disabled' : ''}>${iconSvg('open_in_new', 'lg')}</button>
-                  <button type="button" class="icon-btn icon-btn-lg" title="${ws.unread ? '읽음 처리' : '안읽음 표시'}" aria-label="${ws.unread ? '읽음 처리' : '안읽음 표시'}" data-action="toggle-ws-unread" data-ws-id="${esc(ws.id)}" ${state.busy ? 'disabled' : ''}>${iconSvg(ws.unread ? 'mark_email_read' : 'mark_chat_unread', 'lg')}</button>
-                  <button type="button" class="icon-btn icon-btn-lg ${isManaging ? 'icon-btn-active' : ''}" title="관리" aria-label="관리" data-action="toggle-ws-manage" data-ws-id="${esc(ws.id)}">${iconSvg('tune', 'lg')}</button>
+                  <button type="button" class="icon-btn icon-btn-lg" title="${esc(t.open)}" aria-label="${esc(t.open)}" data-action="open-ws" data-ws-id="${esc(ws.id)}" ${state.busy ? 'disabled' : ''}>${iconSvg('open_in_new', 'lg')}</button>
+                  <button type="button" class="icon-btn icon-btn-lg" title="${esc(ws.unread ? t.markRead : t.markUnread)}" aria-label="${esc(ws.unread ? t.markRead : t.markUnread)}" data-action="toggle-ws-unread" data-ws-id="${esc(ws.id)}" ${state.busy ? 'disabled' : ''}>${iconSvg(ws.unread ? 'mark_email_read' : 'mark_chat_unread', 'lg')}</button>
+                  <button type="button" class="icon-btn icon-btn-lg ${isManaging ? 'icon-btn-active' : ''}" title="${esc(t.manage)}" aria-label="${esc(t.manage)}" data-action="toggle-ws-manage" data-ws-id="${esc(ws.id)}">${iconSvg('tune', 'lg')}</button>
                 </div>
               </div>
 
-              ${ws.comment ? `<div class="sub-box"><p class="body-sm body-muted">메모: ${esc(ws.comment)}</p></div>` : ''}
+              ${ws.comment ? `<div class="sub-box"><p class="body-sm body-muted">${esc(t.notePrefix(ws.comment))}</p></div>` : ''}
 
               ${
                 isManaging
                   ? `<div class="sub-box stack-sm">
                       <div class="row-between">
-                        <span class="label-sm body-muted">워크스페이스 상태</span>
-                        <select class="field-select" style="width:auto" aria-label="워크스페이스 상태" data-change="ws-status" data-ws-id="${esc(ws.id)}" ${state.busy ? 'disabled' : ''}>
+                        <span class="label-sm body-muted">${esc(t.wsStatusLabel)}</span>
+                        <select class="field-select" style="width:auto" aria-label="${esc(t.wsStatusLabel)}" data-change="ws-status" data-ws-id="${esc(ws.id)}" ${state.busy ? 'disabled' : ''}>
                           ${(['todo', 'in-progress', 'in-review', 'completed'] as const)
                             .map(
                               (opt) =>
-                                `<option value="${opt}" ${ws.workspaceStatus === opt ? 'selected' : ''}>${WS_STATUS_LABEL[opt]}</option>`
+                                `<option value="${opt}" ${ws.workspaceStatus === opt ? 'selected' : ''}>${esc(wsStatusLabel(opt, t))}</option>`
                             )
                             .join('')}
                         </select>
                       </div>
 
                       <form class="inline-form" data-form="ws-comment" data-ws-id="${esc(ws.id)}">
-                        <input type="text" class="field-input" placeholder="메모 입력 (비우면 삭제)" aria-label="메모 입력" data-ws-draft="comment" data-ws-id="${esc(ws.id)}" value="${esc(draft.comment)}" ${state.busy ? 'disabled' : ''}>
-                        <button type="submit" class="icon-btn icon-btn-primary" title="메모 저장" aria-label="메모 저장" ${state.busy ? 'disabled' : ''}>${iconSvg('save', 'md')}</button>
+                        <input type="text" class="field-input" placeholder="${esc(t.notePlaceholder)}" aria-label="${esc(t.noteAria)}" data-ws-draft="comment" data-ws-id="${esc(ws.id)}" value="${esc(draft.comment)}" ${state.busy ? 'disabled' : ''}>
+                        <button type="submit" class="icon-btn icon-btn-primary" title="${esc(t.saveNote)}" aria-label="${esc(t.saveNote)}" ${state.busy ? 'disabled' : ''}>${iconSvg('save', 'md')}</button>
                       </form>
 
                       <form class="inline-form" data-form="ws-rename" data-ws-id="${esc(ws.id)}">
-                        <input type="text" class="field-input" placeholder="워크스페이스 이름" aria-label="이름 입력" data-ws-draft="name" data-ws-id="${esc(ws.id)}" value="${esc(draft.name)}" ${state.busy ? 'disabled' : ''}>
-                        <button type="submit" class="icon-btn icon-btn-lg" title="이름 변경" aria-label="이름 변경" ${state.busy ? 'disabled' : ''}>${iconSvg('drive_file_rename_outline', 'md')}</button>
+                        <input type="text" class="field-input" placeholder="${esc(t.wsNamePlaceholder)}" aria-label="${esc(t.wsNameAria)}" data-ws-draft="name" data-ws-id="${esc(ws.id)}" value="${esc(draft.name)}" ${state.busy ? 'disabled' : ''}>
+                        <button type="submit" class="icon-btn icon-btn-lg" title="${esc(t.renameWs)}" aria-label="${esc(t.renameWs)}" ${state.busy ? 'disabled' : ''}>${iconSvg('drive_file_rename_outline', 'md')}</button>
                       </form>
 
                       <form class="inline-form" data-form="ws-ref" data-ws-id="${esc(ws.id)}">
-                        <input type="text" class="field-input" placeholder="Jira 키 또는 이슈·문서 URL" aria-label="참조 입력" data-ws-draft="ref" data-ws-id="${esc(ws.id)}" value="${esc(draft.ref)}" ${state.busy ? 'disabled' : ''}>
-                        <button type="submit" class="icon-btn icon-btn-lg" title="참조 추가" aria-label="참조 추가" ${state.busy ? 'disabled' : ''}>${iconSvg('add_link', 'md')}</button>
+                        <input type="text" class="field-input" placeholder="${esc(t.refPlaceholder)}" aria-label="${esc(t.refAria)}" data-ws-draft="ref" data-ws-id="${esc(ws.id)}" value="${esc(draft.ref)}" ${state.busy ? 'disabled' : ''}>
+                        <button type="submit" class="icon-btn icon-btn-lg" title="${esc(t.addRef)}" aria-label="${esc(t.addRef)}" ${state.busy ? 'disabled' : ''}>${iconSvg('add_link', 'md')}</button>
                       </form>
 
                       <div class="row-wrap">
@@ -464,7 +481,7 @@ function renderWorkspaceCard(ws: WorkspaceRecord, state: PanelUiState, now: numb
                         )
                           .map(
                             (ag) =>
-                              `<button type="button" class="btn-labeled" data-action="launch-agent" data-ws-id="${esc(ws.id)}" data-agent="${esc(ag.id)}" ${state.busy ? 'disabled' : ''}>${iconSvg(agentIconName(ag.id), 'md')}<span>${esc(ag.name)}</span></button>`
+                              `<button type="button" class="btn-labeled" data-action="launch-agent" data-ws-id="${esc(ws.id)}" data-agent="${esc(ag.id)}" ${state.busy ? 'disabled' : ''}>${agentInlineIcon(ag.id)}<span>${esc(ag.name)}</span></button>`
                           )
                           .join('')}
                       </div>
@@ -480,6 +497,7 @@ function renderWorkspaceCard(ws: WorkspaceRecord, state: PanelUiState, now: numb
                       .map((issue) =>
                         renderIssueChip(
                           issue,
+                          t,
                           `data-action="remove-ws-ref" data-ws-id="${esc(ws.id)}" data-ref="${esc(issue.url ?? issue.key)}"`
                         )
                       )
@@ -489,8 +507,8 @@ function renderWorkspaceCard(ws: WorkspaceRecord, state: PanelUiState, now: numb
 
               ${
                 ws.sessions.length > 0
-                  ? `<div class="stack-sm">${ws.sessions.map((s) => renderSessionCard(s, state, now)).join('')}</div>`
-                  : `<p class="body-sm body-muted">소속 세션이 없습니다.</p>`
+                  ? `<div class="stack-sm">${ws.sessions.map((s) => renderSessionCard(s, state, now, locale, t)).join('')}</div>`
+                  : `<p class="body-sm body-muted">${esc(t.noSessionsInWs)}</p>`
               }
             </div>`
           : ''
@@ -499,92 +517,191 @@ function renderWorkspaceCard(ws: WorkspaceRecord, state: PanelUiState, now: numb
   `
 }
 
-function renderWorkspacesTab(state: PanelUiState, now: number): string {
+function renderWorkspacesTab(
+  state: PanelUiState,
+  now: number,
+  locale: Locale,
+  t: UiStrings
+): string {
   const data = state.snapshot
   if (!data) return renderSkeleton()
   const visible = filterWorkspaces(data.workspaces, state)
   if (visible.length === 0) {
-    return `<div class="empty-box">${iconSvg('folder_open', 'lg')}<p class="title-sm">표시할 워크스페이스가 없습니다</p><p class="body-sm body-muted">필터를 바꾸거나 새로고침해 보세요.</p></div>`
+    return `<div class="empty-box">${iconSvg('folder_open', 'lg')}<p class="title-sm">${esc(t.emptyWorkspacesTitle)}</p><p class="body-sm body-muted">${esc(t.emptyWorkspacesDesc)}</p></div>`
   }
-  return `<div class="stack-md">${visible.map((ws) => renderWorkspaceCard(ws, state, now)).join('')}</div>`
+  return `<div class="stack-md">${visible.map((ws) => renderWorkspaceCard(ws, state, now, locale, t)).join('')}</div>`
 }
 
-function renderIssuesTab(state: PanelUiState): string {
+function formatTimeOnly(iso: string): string {
+  if (!iso) return '-'
+  const ms = Date.parse(iso)
+  if (Number.isNaN(ms)) return iso
+  const d = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+function sessionDotClass(state: SessionState): string {
+  if (state === 'working') return 'status-dot-success'
+  if (state === 'waiting') return 'status-dot-warning'
+  if (state === 'blocked') return 'status-dot-error'
+  return 'status-dot-neutral'
+}
+
+function issueStatusPill(status: string | null, category: IssueStatusCategory): string {
+  if (!status) return ''
+  const cls =
+    category === 'done'
+      ? 'pill-success'
+      : category === 'in-progress'
+        ? 'pill-success'
+        : category === 'todo'
+          ? 'pill-neutral'
+          : 'pill-warning'
+  return `<span class="pill ${cls}" style="padding:0 4px">${esc(status)}</span>`
+}
+
+function renderIssueRow(group: IssueGroup, t: UiStrings): string {
+  const issue = group.issue
+  const kindIcon =
+    issue.kind === 'jira'
+      ? 'bookmark'
+      : issue.kind === 'github-pr'
+        ? 'merge_type'
+        : issue.kind === 'confluence'
+          ? 'menu_book'
+          : issue.kind === 'doc'
+            ? 'description'
+            : 'adjust'
+  const kindTone =
+    issue.kind === 'confluence'
+      ? 'tone-primary'
+      : issue.kind === 'doc'
+        ? 'tone-neutral'
+        : 'tone-secondary'
+  const kindTitle = t.issueKind[issue.kind]
+  const initial = issue.assignee ? issue.assignee.trim().charAt(0).toUpperCase() : ''
+
+  return `
+    <div class="jira-row">
+      <div class="row-between-start">
+        <div class="row-inline" style="align-items:flex-start;flex:1">
+          <span class="icon-badge icon-badge-sm ${kindTone}" style="margin-top:2px" title="${esc(kindTitle)}">${iconSvg(kindIcon, 'sm')}</span>
+          <div class="stack-xs" style="gap:2px;min-width:0;flex:1">
+            <div class="row-inline">
+              ${
+                issue.url
+                  ? `<a href="${esc(issue.url)}" data-action="open-external" data-url="${esc(issue.url)}" class="issue-link" style="flex-shrink:0">${esc(issue.key)}</a>`
+                  : `<span class="mono-sm" style="color:var(--primary);flex-shrink:0">${esc(issue.key)}</span>`
+              }
+              <span class="title-sm truncate">${esc(issue.title ?? issue.key)}</span>
+            </div>
+            <div class="row-wrap tabular">
+              ${issueStatusPill(issue.status, issue.statusCategory)}
+              ${
+                issue.assignee
+                  ? `<span class="row-inline body-sm body-muted" style="gap:3px"><span class="avatar-dot">${esc(initial)}</span><span>${esc(issue.assignee)}</span></span>`
+                  : ''
+              }
+              <span class="mono-sm body-muted">${esc(t.issueSessionsCount(group.sessions.length))}</span>
+            </div>
+          </div>
+        </div>
+        ${
+          issue.url
+            ? `<a href="${esc(issue.url)}" data-action="open-external" data-url="${esc(issue.url)}" class="icon-btn icon-btn-ghost" title="${esc(t.open)}" aria-label="${esc(t.open)}" style="color:var(--primary)">${iconSvg('open_in_new', 'sm')}</a>`
+            : ''
+        }
+      </div>
+      ${group.sessions
+        .map(
+          (s) => `
+          <div class="nested-session-row">
+            <div class="row-inline" style="flex:1">
+              <span class="status-dot ${sessionDotClass(s.state)}" title="${esc(t.sessionState[s.state] ?? s.state)}"></span>
+              ${agentInlineIcon(s.agent)}
+              <span class="mono-sm truncate">${esc(s.title)}</span>
+              <span class="body-sm body-muted truncate">· ${esc(s.agent)}</span>
+            </div>
+            ${
+              s.terminalId || s.workspaceId || s.workspacePath
+                ? `<button type="button" class="icon-btn icon-btn-ghost" style="width:22px;height:22px" title="${esc(s.terminalId ? t.focusTerminal : t.openWorkspace)}" aria-label="${esc(s.terminalId ? t.focusTerminal : t.openWorkspace)}" data-action="focus-session" data-session-id="${esc(s.id)}">${iconSvg(s.terminalId ? 'open_in_new' : 'folder_open', 'sm')}</button>`
+                : ''
+            }
+          </div>`
+        )
+        .join('')}
+    </div>
+  `
+}
+
+function renderIssuesTab(state: PanelUiState, t: UiStrings): string {
   const data = state.snapshot
   if (!data) return renderSkeleton()
   const visible = filterIssueGroups(data.issueGroups, state)
   if (visible.length === 0) {
-    return `<div class="empty-box">${iconSvg('task_alt', 'lg')}<p class="title-sm">연결된 Jira 티켓·GitHub 이슈가 없습니다</p><p class="body-sm body-muted">워크스페이스 또는 세션 카드에서 티켓 키를 연결해 보세요.</p></div>`
+    return `<div class="empty-box">${iconSvg('task_alt', 'lg')}<p class="title-sm">${esc(t.emptyIssuesTitle)}</p><p class="body-sm body-muted">${esc(t.emptyIssuesDesc)}</p></div>`
   }
-  return `<div class="stack-md">${visible
-    .map((group) => {
-      const issue = group.issue
-      const heading = issue.title ? `${issue.key} ${issue.title}` : issue.key
-      return `
-        <article class="flat-card">
-          <div class="stack-xs">
-            <div class="row-between-start">
-              <h3 class="title-sm">${esc(heading)}</h3>
-              <span class="mono-sm body-muted" style="flex-shrink:0" title="참여 세션 ${group.sessions.length}개">${group.sessions.length}</span>
-            </div>
-            <div class="row-between">
-              <div class="row-wrap">
-                ${issueKindBadge(issue.kind)}
-                ${issueStatusBadge(issue.status, issue.statusCategory)}
-                ${issue.assignee ? `<span class="body-sm body-muted">담당자: ${esc(issue.assignee)}</span>` : ''}
-              </div>
-              ${
-                issue.url
-                  ? `<a href="${esc(issue.url)}" data-action="open-external" data-url="${esc(issue.url)}" class="icon-btn icon-btn-ghost" title="이슈 열기" aria-label="이슈 열기" style="color:var(--primary)">${iconSvg('open_in_new', 'sm')}</a>`
-                  : ''
-              }
-            </div>
+
+  const activeGroups = visible.filter(
+    (g) =>
+      g.sessions.some((s) => isActiveState(s.state)) ||
+      g.issue.statusCategory === 'in-progress'
+  )
+  const otherGroups = visible.filter((g) => !activeGroups.includes(g))
+
+  const renderGroupBox = (
+    key: string,
+    title: string,
+    rightLabel: string,
+    items: IssueGroup[]
+  ): string => {
+    if (items.length === 0) return ''
+    const collapsed = Boolean(state.collapsedIssueGroups[key])
+    return `
+      <div class="list-group-card">
+        <button type="button" class="list-group-header ${collapsed ? 'collapsed' : ''}" data-action="toggle-issue-group" data-group-key="${key}">
+          <div class="row-inline">
+            ${iconSvg(collapsed ? 'chevron_right' : 'expand_more', 'sm')}
+            <span class="label-md">${esc(title)}</span>
+            <span class="pill pill-neutral pill-mono" style="padding:0 4px">${items.length}</span>
           </div>
-          <div class="divider-top stack-xs">
-            ${group.sessions
-              .map(
-                (s) => `
-                <div class="row-between">
-                  <div class="stack-xs" style="gap:2px;min-width:0;flex:1">
-                    <div class="row-inline">
-                      ${sessionStateBadge(s.state)}
-                      <span class="body-sm truncate">${esc(s.title)}</span>
-                    </div>
-                    <span class="body-sm body-muted">${esc(`${s.repoName}/${s.workspaceName} · ${s.agent}`)}</span>
-                  </div>
-                  ${
-                    s.terminalId || s.workspaceId || s.workspacePath
-                      ? `<button type="button" class="icon-btn icon-btn-md" title="${s.terminalId ? '터미널 이동' : '워크스페이스'}" aria-label="${s.terminalId ? '터미널 이동' : '워크스페이스'}" data-action="focus-session" data-session-id="${esc(s.id)}">${iconSvg(s.terminalId ? 'open_in_new' : 'folder_open', 'sm')}</button>`
-                      : ''
-                  }
-                </div>`
-              )
-              .join('')}
-          </div>
-        </article>
-      `
-    })
-    .join('')}</div>`
+          <span class="mono-sm body-muted">${esc(rightLabel)}</span>
+        </button>
+        ${!collapsed ? `<div class="list-group-rows">${items.map((g) => renderIssueRow(g, t)).join('')}</div>` : ''}
+      </div>
+    `
+  }
+
+  return `<div class="stack-md">
+    ${renderGroupBox('active', t.issueGroupActive, t.issueGroupActiveMeta, activeGroups)}
+    ${renderGroupBox('backlog', t.issueGroupOther, t.issueGroupOtherMeta, otherGroups)}
+  </div>`
 }
 
 function msgTypeBadge(type: string): string {
   if (type === 'escalation') {
-    return `<span class="icon-badge icon-badge-sm tone-error" title="${esc(type)}" aria-label="${esc(type)}">${iconSvg('error', 'sm')}</span>`
+    return `<span class="icon-badge icon-badge-md tone-error" title="${esc(type)}" aria-label="${esc(type)}">${iconSvg('error', 'md')}</span>`
   }
   if (type === 'worker_done' || type === 'handoff') {
-    return `<span class="icon-badge icon-badge-sm tone-success" title="${esc(type)}" aria-label="${esc(type)}">${iconSvg('check_circle', 'sm')}</span>`
+    return `<span class="icon-badge icon-badge-md tone-success" title="${esc(type)}" aria-label="${esc(type)}">${iconSvg('check_circle', 'md')}</span>`
   }
   if (type === 'question') {
-    return `<span class="icon-badge icon-badge-sm tone-warning" title="${esc(type)}" aria-label="${esc(type)}">${iconSvg('hourglass_top', 'sm')}</span>`
+    return `<span class="icon-badge icon-badge-md tone-warning" title="${esc(type)}" aria-label="${esc(type)}">${iconSvg('hourglass_top', 'md')}</span>`
   }
-  return `<span class="icon-badge icon-badge-sm tone-secondary" title="${esc(type)}" aria-label="${esc(type)}">${iconSvg('forum', 'sm')}</span>`
+  return `<span class="icon-badge icon-badge-md tone-secondary" title="${esc(type)}" aria-label="${esc(type)}">${iconSvg('auto_awesome', 'md')}</span>`
 }
 
-function renderMessagesTab(state: PanelUiState, now: number): string {
+function renderMessagesTab(
+  state: PanelUiState,
+  now: number,
+  locale: Locale,
+  t: UiStrings
+): string {
   if (state.inboxLoading && !state.inbox) return renderSkeleton()
   const data = state.inbox
   if (!data) {
-    return `<div class="empty-box">${iconSvg('forum', 'lg')}<p class="title-sm">메시지함을 불러오지 않았습니다</p><button type="button" class="btn-labeled" data-action="refresh-inbox">${iconSvg('refresh', 'sm')}<span>불러오기</span></button></div>`
+    return `<div class="empty-box">${iconSvg('forum', 'lg')}<p class="title-sm">${esc(t.inboxNotLoaded)}</p><button type="button" class="btn-labeled" data-action="refresh-inbox">${iconSvg('refresh', 'sm')}<span>${esc(t.load)}</span></button></div>`
   }
 
   const q = state.inboxQuery.trim().toLowerCase()
@@ -593,20 +710,35 @@ function renderMessagesTab(state: PanelUiState, now: number): string {
     return `${m.subject} ${m.body} ${m.fromLabel} ${m.toLabel} ${m.type}`.toLowerCase().includes(q)
   })
 
+  // Group notifications by threadId so repeated thread updates stack cleanly
+  const threadStacks: { head: (typeof filtered)[number]; extras: (typeof filtered)[number][] }[] = []
+  const stackByThread = new Map<string, number>()
+  for (const m of filtered) {
+    const tKey = m.threadId ? `${m.threadId}:${m.fromHandle}` : null
+    if (tKey && stackByThread.has(tKey)) {
+      threadStacks[stackByThread.get(tKey)!].extras.push(m)
+    } else {
+      if (tKey) stackByThread.set(tKey, threadStacks.length)
+      threadStacks.push({ head: m, extras: [] })
+    }
+  }
+
+  const hasUnread = filtered.some((m) => !m.read && !state.readMessageIds[m.id])
+
   return `
     <div class="stack-md">
       <div class="row-between">
         <div class="row-wrap">
-          <span class="pill pill-neutral">메시지 ${data.messages.length}</span>
-          <span class="pill pill-neutral">워커 ${data.workers.length}</span>
-          <span class="mono-sm body-muted">${esc(formatRelativeTime(data.generatedAt, now))}</span>
+          <span class="pill pill-neutral">${esc(t.messagesCount(data.messages.length))}</span>
+          <span class="pill pill-neutral">${esc(t.workersCount(data.workers.length))}</span>
+          <span class="mono-sm body-muted">${esc(formatRelativeTime(data.generatedAt, now, locale))}</span>
         </div>
-        <button type="button" class="icon-btn icon-btn-lg" title="갱신" aria-label="갱신" data-action="refresh-inbox" ${state.inboxLoading ? 'disabled' : ''}>${iconSvg('refresh', 'lg')}</button>
+        <button type="button" class="icon-btn icon-btn-lg" title="${esc(t.refresh)}" aria-label="${esc(t.refresh)}" data-action="refresh-inbox" ${state.inboxLoading ? 'disabled' : ''}>${iconSvg('refresh', 'lg')}</button>
       </div>
 
       <label class="search-wrap">
         ${iconSvg('search', 'md')}
-        <input type="search" class="field-input field-input-search" placeholder="발신자·수신자·제목·본문 검색" aria-label="메시지 검색" data-input="inbox-query" value="${esc(state.inboxQuery)}">
+        <input type="search" class="field-input field-input-search" placeholder="${esc(t.inboxSearchPlaceholder)}" aria-label="${esc(t.inboxSearchAria)}" data-input="inbox-query" value="${esc(state.inboxQuery)}">
       </label>
 
       ${data.warnings
@@ -618,13 +750,13 @@ function renderMessagesTab(state: PanelUiState, now: number): string {
           ? `<div class="table-wrap">
               <table class="compact-table">
                 <thead>
-                  <tr><th>에이전트</th><th>상태</th><th>생존</th><th>Dispatch</th></tr>
+                  <tr><th>${esc(t.colAgent)}</th><th>${esc(t.colState)}</th><th>${esc(t.colLiveness)}</th><th>${esc(t.colDispatch)}</th></tr>
                 </thead>
                 <tbody>
                   ${data.workers
                     .map(
                       (w) => `<tr>
-                        <td>${esc(w.agent)}</td>
+                        <td><span class="row-inline">${agentInlineIcon(w.agent)}<span>${esc(w.agent)}</span></span></td>
                         <td class="${w.state.includes('fail') || w.state.includes('block') ? 'text-error' : 'text-success'}">${esc(w.state)}</td>
                         <td class="mono-sm body-muted">${esc(w.liveness)}</td>
                         <td class="mono-sm body-muted">${esc(w.dispatchId)}</td>
@@ -638,45 +770,74 @@ function renderMessagesTab(state: PanelUiState, now: number): string {
       }
 
       ${
-        filtered.length === 0
-          ? `<div class="empty-box">${iconSvg('forum', 'lg')}<p class="title-sm">오케스트레이션 메시지가 없습니다</p><p class="body-sm body-muted">orca orchestration send / reply 메시지가 여기에 표시됩니다.</p></div>`
-          : `<div class="stack-sm">${filtered
-              .map((m) => {
-                const isLong = m.body.length > 180
-                const isOpen = Boolean(state.expandedMessageIds[m.id])
-                const text = isLong && !isOpen ? `${m.body.slice(0, 179)}…` : m.body
-                return `
-                  <article class="flat-card">
-                    <div class="row-between-start">
-                      <h3 class="title-sm">${esc(m.subject)}</h3>
-                      <span class="mono-sm body-muted" style="flex-shrink:0">${esc(formatIsoShort(m.createdAt))}</span>
+        threadStacks.length === 0
+          ? `<div class="empty-box">${iconSvg('forum', 'lg')}<p class="title-sm">${esc(t.emptyMessagesTitle)}</p><p class="body-sm body-muted">${esc(t.emptyMessagesDesc)}</p></div>`
+          : `<div class="stack-sm">
+              <div class="row-between" style="padding:0 2px">
+                <span class="label-sm body-muted tabular">${esc(t.notifCenterHeader(filtered.length))}</span>
+                ${hasUnread ? `<button type="button" class="link-btn" data-action="mark-all-read">${esc(t.markAllRead)}</button>` : ''}
+              </div>
+              ${threadStacks
+                .map(({ head, extras }) => {
+                  const isUnread = !head.read && !state.readMessageIds[head.id]
+                  const isLong = head.body.length > 160 || extras.length > 0
+                  const isOpen = Boolean(state.expandedMessageIds[head.id])
+                  const preview =
+                    head.body.length > 160 && !isOpen ? `${head.body.slice(0, 159)}…` : head.body
+                  const bundleNote =
+                    extras.length > 0 ? t.bundledAlerts(extras.length + 1) : ''
+
+                  return `
+                    <div class="notif-stack-wrap">
+                      <article class="notif-card">
+                        <div class="row-between">
+                          <div class="row-inline" style="flex:1">
+                            ${msgTypeBadge(head.type)}
+                            <span class="label-md truncate">${esc(head.fromLabel)}</span>
+                            ${isUnread ? `<span class="status-dot status-dot-primary" title="${esc(t.unreadLabel)}"></span>` : ''}
+                          </div>
+                          <span class="mono-sm body-muted" style="flex-shrink:0">${esc(formatTimeOnly(head.createdAt))}</span>
+                        </div>
+                        <div class="notif-indent">
+                          <h3 class="title-sm">${esc(head.subject)}</h3>
+                          <p class="body-sm body-muted pre-wrap">${esc(preview || t.noBody)}</p>
+                          <div class="row-between" style="padding-top:2px">
+                            <span class="mono-sm body-muted truncate">→ ${esc(head.toLabel)}${esc(bundleNote)}</span>
+                            ${
+                              isLong
+                                ? `<button type="button" class="icon-btn icon-btn-ghost" style="width:22px;height:22px;color:var(--primary)" title="${esc(isOpen ? t.collapse : t.expandDetails)}" aria-label="${esc(isOpen ? t.collapse : t.expandDetails)}" data-action="toggle-msg" data-msg-id="${esc(head.id)}">${iconSvg(isOpen ? 'unfold_less' : 'unfold_more', 'sm')}</button>`
+                                : ''
+                            }
+                          </div>
+                          ${
+                            isOpen && extras.length > 0
+                              ? `<div class="stack-xs" style="margin-top:4px">${extras
+                                  .map(
+                                    (ex) =>
+                                      `<div class="sub-box" style="padding:4px 6px"><span class="mono-sm body-muted">${esc(formatIsoShort(ex.createdAt))} · ${esc(ex.subject)}</span><p class="body-sm pre-wrap">${esc(ex.body)}</p></div>`
+                                  )
+                                  .join('')}</div>`
+                              : ''
+                          }
+                        </div>
+                      </article>
+                      ${extras.length > 0 ? `<div class="notif-stack-tail" aria-hidden="true"></div>` : ''}
                     </div>
-                    <div class="row-wrap">
-                      ${msgTypeBadge(m.type)}
-                      ${!m.read ? `<span class="icon-badge icon-badge-sm tone-secondary" title="미읽음" aria-label="미읽음">${iconSvg('mark_chat_unread', 'sm')}</span>` : ''}
-                      <span class="body-sm body-muted">${esc(`${m.fromLabel} → ${m.toLabel}`)}</span>
-                    </div>
-                    <p class="body-sm pre-wrap">${esc(text || '(본문 없음)')}</p>
-                    ${
-                      isLong
-                        ? `<div><button type="button" class="icon-btn icon-btn-ghost" style="color:var(--primary)" title="${isOpen ? '접기' : '전문 보기'}" aria-label="${isOpen ? '접기' : '전문 보기'}" data-action="toggle-msg" data-msg-id="${esc(m.id)}">${iconSvg(isOpen ? 'unfold_less' : 'unfold_more', 'sm')}</button></div>`
-                        : ''
-                    }
-                  </article>
-                `
-              })
-              .join('')}</div>`
+                  `
+                })
+                .join('')}
+            </div>`
       }
     </div>
   `
 }
 
-function renderReplayTab(state: PanelUiState): string {
+function renderReplayTab(state: PanelUiState, t: UiStrings): string {
   const sessions = state.snapshot?.sessions ?? []
   const current = sessions.find((s) => s.id === state.replaySessionId) ?? sessions[0] ?? null
 
   if (sessions.length === 0) {
-    return `<div class="empty-box">${iconSvg('history', 'lg')}<p class="title-sm">다시볼 세션이 없습니다</p></div>`
+    return `<div class="empty-box">${iconSvg('history', 'lg')}<p class="title-sm">${esc(t.emptyReplaySessions)}</p></div>`
   }
 
   const data = state.replay
@@ -686,7 +847,7 @@ function renderReplayTab(state: PanelUiState): string {
     <div class="stack-md">
       <div class="stack-xs">
         <div class="inline-form">
-          <select class="field-select" aria-label="세션 선택" data-change="replay-session" ${state.replayLoading ? 'disabled' : ''}>
+          <select class="field-select" aria-label="${esc(t.selectSessionAria)}" data-change="replay-session" ${state.replayLoading ? 'disabled' : ''}>
             ${sessions
               .map(
                 (s) =>
@@ -694,10 +855,10 @@ function renderReplayTab(state: PanelUiState): string {
               )
               .join('')}
           </select>
-          <button type="button" class="icon-btn icon-btn-lg" title="갱신" aria-label="갱신" data-action="refresh-replay" ${state.replayLoading ? 'disabled' : ''}>${iconSvg('refresh', 'lg')}</button>
+          <button type="button" class="icon-btn icon-btn-lg" title="${esc(t.refresh)}" aria-label="${esc(t.refresh)}" data-action="refresh-replay" ${state.replayLoading ? 'disabled' : ''}>${iconSvg('refresh', 'lg')}</button>
         </div>
         <label class="switch-row">
-          <span class="body-sm body-muted">도구 호출 항목 표시</span>
+          <span class="body-sm body-muted">${esc(t.showToolCalls)}</span>
           <input type="checkbox" data-change="replay-tools" ${state.replayShowTools ? 'checked' : ''}>
         </label>
       </div>
@@ -706,32 +867,36 @@ function renderReplayTab(state: PanelUiState): string {
         state.replayLoading && !data
           ? renderSkeleton()
           : !data
-            ? `<button type="button" class="btn-labeled" data-action="refresh-replay">${iconSvg('history', 'sm')}<span>대화 불러오기</span></button>`
+            ? `<button type="button" class="btn-labeled" data-action="refresh-replay">${iconSvg('history', 'sm')}<span>${esc(t.loadTranscript)}</span></button>`
             : `<div class="stack-sm">
                 ${data.warning ? `<div class="alert-banner alert-warning"><div class="alert-body">${iconSvg('warning', 'md')}<span>${esc(data.warning)}</span></div></div>` : ''}
-                ${data.truncated ? `<p class="body-sm body-muted">최근 60개 항목만 표시합니다.</p>` : ''}
+                ${data.truncated ? `<p class="body-sm body-muted">${esc(t.replayTruncatedNote)}</p>` : ''}
                 ${
                   entries.length === 0
-                    ? `<div class="empty-box">${iconSvg('history', 'lg')}<p class="title-sm">표시할 대화 항목이 없습니다</p></div>`
+                    ? `<div class="empty-box">${iconSvg('history', 'lg')}<p class="title-sm">${esc(t.emptyReplayEntries)}</p></div>`
                     : entries
                         .map((entry) => {
                           if (entry.kind === 'tool') {
                             return `<div class="tool-row">
                               <div class="row-inline" style="flex:1">
-                                <span class="icon-badge icon-badge-sm tone-neutral" title="도구">${iconSvg('build', 'sm')}</span>
+                                <span class="icon-badge icon-badge-sm tone-neutral" title="${esc(t.toolLabel)}">${iconSvg('build', 'sm')}</span>
                                 <span class="mono-sm truncate">${esc(entry.text)}</span>
                               </div>
                             </div>`
                           }
                           if (entry.kind === 'terminal') {
                             return `<div class="flat-card">
-                              <span class="label-sm body-muted">터미널 화면</span>
+                              <span class="label-sm body-muted">${esc(t.terminalScreen)}</span>
                               <pre class="code-block"><code>${esc(entry.text)}</code></pre>
                             </div>`
                           }
                           const isUser = entry.role === 'user'
                           return `<div class="flat-card">
-                            <span class="icon-badge icon-badge-sm ${isUser ? 'tone-secondary' : 'tone-primary'}" title="${isUser ? '사용자' : '어시스턴트'}">${iconSvg(isUser ? 'person' : 'smart_toy', 'sm')}</span>
+                            ${
+                              isUser
+                                ? `<span class="icon-badge icon-badge-sm tone-secondary" title="${esc(t.roleUser)}">${iconSvg('person', 'sm')}</span>`
+                                : agentBadge(data.agent)
+                            }
                             <p class="body-sm pre-wrap">${esc(entry.text)}</p>
                           </div>`
                         })
@@ -743,12 +908,64 @@ function renderReplayTab(state: PanelUiState): string {
   `
 }
 
-function renderCommitsTab(state: PanelUiState): string {
+function renderCommitGraphSvg(
+  index: number,
+  total: number,
+  isHead: boolean,
+  isMerge: boolean,
+  hasSideLane: boolean
+): string {
+  const isFirst = index === 0
+  const isLast = index === total - 1
+  const mainX = 14
+  const sideX = 28
+  const cy = 20
+
+  const mainStroke = 'var(--primary)'
+  const sideStroke = isHead ? 'var(--success)' : 'var(--warning)'
+  const lines: string[] = []
+
+  if (!isFirst) {
+    lines.push(`<line x1="${mainX}" y1="0" x2="${mainX}" y2="${cy}" stroke="${mainStroke}" stroke-width="2"/>`)
+  }
+  if (!isLast) {
+    lines.push(`<line x1="${mainX}" y1="${cy}" x2="${mainX}" y2="54" stroke="${mainStroke}" stroke-width="2"/>`)
+  }
+  if (isMerge && !isLast) {
+    lines.push(
+      `<path d="M ${mainX} ${cy} C ${mainX} 34, ${sideX} 32, ${sideX} 54" fill="none" stroke="${sideStroke}" stroke-width="2"/>`
+    )
+  } else if (hasSideLane && !isFirst && !isLast) {
+    lines.push(
+      `<path d="M ${sideX} 0 C ${sideX} 20, ${mainX} 34, ${mainX} 54" fill="none" stroke="${sideStroke}" stroke-width="2"/>`
+    )
+  }
+
+  let node: string
+  if (isHead) {
+    node = `<circle cx="${mainX}" cy="${cy}" r="6.5" fill="var(--success-container)" stroke="var(--success)" stroke-width="1.5"/><circle cx="${mainX}" cy="${cy}" r="3.2" fill="var(--success)"/>`
+  } else if (isMerge) {
+    node = `<circle cx="${mainX}" cy="${cy}" r="4.5" fill="var(--surface-container-lowest)" stroke="${mainStroke}" stroke-width="2"/>`
+  } else {
+    node = `<circle cx="${mainX}" cy="${cy}" r="3.8" fill="${mainStroke}" stroke="var(--surface-container-lowest)" stroke-width="1.5"/>`
+  }
+
+  return `<svg class="commit-graph-svg" viewBox="0 0 44 54" preserveAspectRatio="xMidYMin slice">${lines.join('')}${node}</svg>`
+}
+
+function fileStatusTone(status: string): string {
+  if (status === 'A') return 'tone-success'
+  if (status === 'D') return 'tone-error'
+  if (status === 'M') return 'tone-warning'
+  return 'tone-secondary'
+}
+
+function renderCommitsTab(state: PanelUiState, t: UiStrings): string {
   const workspaces = state.snapshot?.workspaces ?? []
   const current = workspaces.find((w) => w.path === state.commitsWorkspacePath) ?? workspaces[0] ?? null
 
   if (workspaces.length === 0) {
-    return `<div class="empty-box">${iconSvg('commit', 'lg')}<p class="title-sm">조회할 워크스페이스가 없습니다</p></div>`
+    return `<div class="empty-box">${iconSvg('commit', 'lg')}<p class="title-sm">${esc(t.emptyCommitWorkspaces)}</p></div>`
   }
 
   const data = state.commits
@@ -757,7 +974,7 @@ function renderCommitsTab(state: PanelUiState): string {
     <div class="stack-md">
       <div class="stack-xs">
         <div class="inline-form">
-          <select class="field-select" aria-label="워크스페이스 선택" data-change="commits-ws" ${state.commitsLoading ? 'disabled' : ''}>
+          <select class="field-select" aria-label="${esc(t.selectWorkspaceAria)}" data-change="commits-ws" ${state.commitsLoading ? 'disabled' : ''}>
             ${workspaces
               .map((w) => {
                 const label = w.repoName !== w.name ? `${w.repoName} / ${w.name}` : w.name
@@ -765,13 +982,19 @@ function renderCommitsTab(state: PanelUiState): string {
               })
               .join('')}
           </select>
-          <button type="button" class="icon-btn icon-btn-lg" title="갱신" aria-label="갱신" data-action="refresh-commits" ${state.commitsLoading ? 'disabled' : ''}>${iconSvg('refresh', 'lg')}</button>
+          <button type="button" class="icon-btn icon-btn-lg" title="${esc(t.refreshGraph)}" aria-label="${esc(t.refreshGraph)}" data-action="refresh-commits" ${state.commitsLoading ? 'disabled' : ''}>${iconSvg('refresh', 'lg')}</button>
         </div>
         ${
           data
-            ? `<div class="badge-row">
-                ${data.branch ? `<span class="pill pill-neutral pill-mono">${esc(data.branch)}</span>` : ''}
-                <span class="pill pill-neutral">커밋 ${data.commits.length}</span>
+            ? `<div class="row-between tabular">
+                <div class="row-inline" style="flex:1">
+                  ${
+                    data.branch
+                      ? `<span class="pill pill-success pill-mono">${iconSvg('commit', 'sm')}<span>${esc(data.branch)}</span></span>`
+                      : ''
+                  }
+                </div>
+                <span class="pill pill-neutral">${esc(t.commitsCount(data.commits.length))}</span>
               </div>`
             : ''
         }
@@ -781,39 +1004,86 @@ function renderCommitsTab(state: PanelUiState): string {
         state.commitsLoading && !data
           ? renderSkeleton()
           : !data
-            ? `<button type="button" class="btn-labeled" data-action="refresh-commits">${iconSvg('commit', 'sm')}<span>최근 커밋 불러오기</span></button>`
+            ? `<button type="button" class="btn-labeled" data-action="refresh-commits">${iconSvg('commit', 'sm')}<span>${esc(t.loadRecentCommits)}</span></button>`
             : `<div class="stack-sm">
                 ${data.warning ? `<div class="alert-banner alert-warning"><div class="alert-body">${iconSvg('warning', 'md')}<span>${esc(data.warning)}</span></div></div>` : ''}
                 ${
                   data.commits.length === 0
-                    ? `<div class="empty-box">${iconSvg('commit', 'lg')}<p class="title-sm">표시할 커밋이 없습니다</p></div>`
-                    : data.commits
-                        .map((c) => {
-                          const isSelected = state.commitDetail?.hash === c.hash
-                          return `
-                            <article class="flat-card">
-                              <div class="row-between-start">
-                                <h3 class="title-sm">${esc(c.subject)}</h3>
-                                <button type="button" class="icon-btn icon-btn-md ${isSelected ? 'icon-btn-active' : ''}" title="${isSelected ? '접기' : '상세'}" aria-label="${isSelected ? '접기' : '상세'}" data-action="toggle-commit" data-hash="${esc(c.hash)}" ${state.commitDetailLoading ? 'disabled' : ''}>${iconSvg(isSelected ? 'unfold_less' : 'unfold_more', 'sm')}</button>
-                              </div>
-                              <p class="mono-sm body-muted">${esc(`${c.shortHash} · ${c.author} · ${c.date}`)}</p>
-                              ${
-                                c.issues.length > 0
-                                  ? `<div class="row-wrap">${c.issues.map((k) => `<span class="pill pill-secondary pill-mono">${esc(k)}</span>`).join('')}</div>`
-                                  : ''
-                              }
-                              ${
-                                isSelected && state.commitDetail
-                                  ? `<div class="divider-top stack-xs">
-                                      ${state.commitDetail.body ? `<p class="body-sm pre-wrap">${esc(state.commitDetail.body)}</p>` : ''}
-                                      ${state.commitDetail.stat ? `<pre class="code-block"><code>${esc(state.commitDetail.stat)}</code></pre>` : ''}
-                                    </div>`
-                                  : ''
-                              }
-                            </article>
-                          `
-                        })
-                        .join('')
+                    ? `<div class="empty-box">${iconSvg('commit', 'lg')}<p class="title-sm">${esc(t.emptyCommits)}</p></div>`
+                    : `<div class="list-group-card">
+                        <div class="list-group-rows">
+                          ${data.commits
+                            .map((c, idx) => {
+                              const isSelected = state.commitDetail?.hash === c.hash
+                              const isHead = idx === 0 || (c.refs ?? []).some((r) => r.startsWith('HEAD'))
+                              const isMerge = (c.parents?.length ?? 0) > 1
+                              const prevWasMerge = idx > 0 && (data.commits[idx - 1].parents?.length ?? 0) > 1
+                              const refBadges = (c.refs ?? [])
+                                .slice(0, 2)
+                                .map((ref) => {
+                                  if (ref.startsWith('HEAD:')) {
+                                    return `<span class="pill pill-success pill-mono" style="padding:0 4px">HEAD</span>`
+                                  }
+                                  if (ref === 'HEAD') {
+                                    return `<span class="pill pill-success pill-mono" style="padding:0 4px">HEAD</span>`
+                                  }
+                                  return `<span class="pill tone-primary pill-mono" style="padding:0 4px">${esc(ref)}</span>`
+                                })
+                                .join('')
+
+                              return `
+                                <div class="commit-row-wrap ${isSelected ? 'selected' : ''}">
+                                  <button type="button" class="commit-row-btn" data-action="toggle-commit" data-hash="${esc(c.hash)}" ${state.commitDetailLoading ? 'disabled' : ''}>
+                                    <div class="commit-graph-col" aria-hidden="true">
+                                      ${renderCommitGraphSvg(idx, data.commits.length, isHead, isMerge, prevWasMerge)}
+                                    </div>
+                                    <div class="commit-info-col">
+                                      <div class="row-between">
+                                        <span class="title-sm truncate">${esc(c.subject)}</span>
+                                        ${iconSvg(isSelected ? 'expand_less' : 'expand_more', 'sm')}
+                                      </div>
+                                      <div class="row-wrap">
+                                        ${refBadges}
+                                        ${c.issues.map((k) => `<span class="pill pill-secondary pill-mono" style="padding:0 4px">${esc(k)}</span>`).join('')}
+                                        <span class="mono-sm body-muted ml-auto">${esc(`${c.shortHash} · ${c.author} · ${c.date}`)}</span>
+                                      </div>
+                                    </div>
+                                  </button>
+                                  ${
+                                    isSelected && state.commitDetail
+                                      ? `<div class="commit-detail-pane">
+                                          ${state.commitDetail.body ? `<p class="body-sm pre-wrap">${esc(state.commitDetail.body)}</p>` : ''}
+                                          ${
+                                            state.commitDetail.files.length > 0
+                                              ? `<div class="changed-files-box">
+                                                  ${state.commitDetail.files
+                                                    .map(
+                                                      (f) => `<div class="changed-file-row">
+                                                        <div class="row-inline" style="flex:1">
+                                                          <span class="file-status-tag ${fileStatusTone(f.status)}">${esc(f.status)}</span>
+                                                          <span class="mono-sm truncate">${esc(f.path)}</span>
+                                                        </div>
+                                                        <span class="mono-sm body-muted" style="flex-shrink:0">
+                                                          ${f.added !== null && f.added > 0 ? `<span class="text-success">+${f.added}</span>` : ''}
+                                                          ${f.deleted !== null && f.deleted > 0 ? `<span class="text-error"> -${f.deleted}</span>` : ''}
+                                                        </span>
+                                                      </div>`
+                                                    )
+                                                    .join('')}
+                                                </div>`
+                                              : state.commitDetail.stat
+                                                ? `<pre class="code-block"><code>${esc(state.commitDetail.stat)}</code></pre>`
+                                                : ''
+                                          }
+                                        </div>`
+                                      : ''
+                                  }
+                                </div>
+                              `
+                            })
+                            .join('')}
+                        </div>
+                      </div>`
                 }
               </div>`
       }
@@ -821,22 +1091,27 @@ function renderCommitsTab(state: PanelUiState): string {
   `
 }
 
-function renderResourcesTab(state: PanelUiState, now: number): string {
+function renderResourcesTab(
+  state: PanelUiState,
+  now: number,
+  locale: Locale,
+  t: UiStrings
+): string {
   if (state.resourcesLoading && !state.resources) return renderSkeleton()
   const data = state.resources
   if (!data) {
-    return `<div class="empty-box">${iconSvg('memory', 'lg')}<p class="title-sm">자원 현황을 불러오지 않았습니다</p><button type="button" class="btn-labeled" data-action="refresh-resources">${iconSvg('refresh', 'sm')}<span>측정하기</span></button></div>`
+    return `<div class="empty-box">${iconSvg('memory', 'lg')}<p class="title-sm">${esc(t.resourcesNotLoaded)}</p><button type="button" class="btn-labeled" data-action="refresh-resources">${iconSvg('refresh', 'sm')}<span>${esc(t.measure)}</span></button></div>`
   }
 
   return `
     <div class="stack-md">
       <div class="row-between">
         <div class="row-wrap">
-          <span class="pill pill-neutral pill-mono">앱 ${data.appCpu}% / ${data.appMemoryMb} MB</span>
-          <span class="pill pill-neutral pill-mono">세션 합계 ${data.totalSessionsCpu}% / ${data.totalSessionsMemoryMb} MB</span>
-          <span class="mono-sm body-muted">${esc(formatRelativeTime(data.generatedAt, now))}</span>
+          <span class="pill pill-neutral pill-mono">${esc(t.resAppPill(data.appCpu, data.appMemoryMb))}</span>
+          <span class="pill pill-neutral pill-mono">${esc(t.resSessionsPill(data.totalSessionsCpu, data.totalSessionsMemoryMb))}</span>
+          <span class="mono-sm body-muted">${esc(formatRelativeTime(data.generatedAt, now, locale))}</span>
         </div>
-        <button type="button" class="icon-btn icon-btn-lg" title="갱신" aria-label="갱신" data-action="refresh-resources" ${state.resourcesLoading ? 'disabled' : ''}>${iconSvg('refresh', 'lg')}</button>
+        <button type="button" class="icon-btn icon-btn-lg" title="${esc(t.refresh)}" aria-label="${esc(t.refresh)}" data-action="refresh-resources" ${state.resourcesLoading ? 'disabled' : ''}>${iconSvg('refresh', 'lg')}</button>
       </div>
 
       ${data.warning ? `<div class="alert-banner alert-warning"><div class="alert-body">${iconSvg('warning', 'md')}<span>${esc(data.warning)}</span></div></div>` : ''}
@@ -849,18 +1124,18 @@ function renderResourcesTab(state: PanelUiState, now: number): string {
         .join('')}
 
       <div class="flat-card tabular">
-        <h3 class="title-sm">Orca 앱 메모리 구성</h3>
+        <h3 class="title-sm">${esc(t.appMemoryBreakdownTitle)}</h3>
         <dl class="kv-grid">
           <div class="kv-cell"><dt class="body-sm body-muted">Main</dt><dd class="mono-sm">${data.appBreakdown.mainMb} MB</dd></div>
           <div class="kv-cell"><dt class="body-sm body-muted">Renderer</dt><dd class="mono-sm">${data.appBreakdown.rendererMb} MB</dd></div>
           <div class="kv-cell"><dt class="body-sm body-muted">Other</dt><dd class="mono-sm">${data.appBreakdown.otherMb} MB</dd></div>
-          <div class="kv-cell"><dt class="label-sm">합계</dt><dd class="mono-sm" style="font-weight:600">${data.appMemoryMb} MB</dd></div>
+          <div class="kv-cell"><dt class="label-sm">${esc(t.totalLabel)}</dt><dd class="mono-sm" style="font-weight:600">${data.appMemoryMb} MB</dd></div>
         </dl>
       </div>
 
       ${
         data.worktrees.length === 0
-          ? `<div class="empty-box">${iconSvg('memory', 'lg')}<p class="title-sm">실행 중인 워크스페이스 세션 프로세스가 없습니다</p></div>`
+          ? `<div class="empty-box">${iconSvg('memory', 'lg')}<p class="title-sm">${esc(t.emptyResourceWorktrees)}</p></div>`
           : `<div class="stack-sm">${data.worktrees
               .map((wt) => {
                 const collapsed = Boolean(state.collapsedResWorktrees[wt.worktreeId])
@@ -869,7 +1144,7 @@ function renderResourcesTab(state: PanelUiState, now: number): string {
                     <button type="button" class="section-header-btn ${!collapsed ? 'expanded' : ''}" data-action="toggle-res-wt" data-wt-id="${esc(wt.worktreeId)}">
                       <div class="row-between">
                         <span class="title-sm truncate">${esc(`${wt.repoName} / ${wt.worktreeName}`)}</span>
-                        <span class="mono-sm body-muted" style="flex-shrink:0">${wt.cpu}% · ${wt.memoryMb} MB · 프로세스 ${wt.sessions.length}</span>
+                        <span class="mono-sm body-muted" style="flex-shrink:0">${esc(t.resWorktreeMeta(wt.cpu, wt.memoryMb, wt.sessions.length))}</span>
                       </div>
                     </button>
                     ${
@@ -878,11 +1153,11 @@ function renderResourcesTab(state: PanelUiState, now: number): string {
                             <table class="compact-table">
                               <thead>
                                 <tr>
-                                  <th>세션</th>
-                                  <th>에이전트</th>
+                                  <th>${esc(t.colSession)}</th>
+                                  <th>${esc(t.colAgent)}</th>
                                   <th class="text-right">PID</th>
                                   <th class="text-right">CPU%</th>
-                                  <th class="text-right">메모리</th>
+                                  <th class="text-right">${esc(t.colMemory)}</th>
                                 </tr>
                               </thead>
                               <tbody>
@@ -890,7 +1165,7 @@ function renderResourcesTab(state: PanelUiState, now: number): string {
                                   .map(
                                     (s) => `<tr>
                                       <td>${esc(s.title)}</td>
-                                      <td class="body-muted">${esc(s.agent)}</td>
+                                      <td class="body-muted"><span class="row-inline">${agentInlineIcon(s.agent)}<span>${esc(s.agent)}</span></span></td>
                                       <td class="mono-sm body-muted text-right">${s.pid}</td>
                                       <td class="mono-sm text-right ${s.cpu >= data.cpuAlertThresholdPct ? 'text-error' : ''}">${s.cpu}%</td>
                                       <td class="mono-sm text-right ${s.memoryMb >= data.sessionMemoryAlertMb ? 'text-error' : ''}">${s.memoryMb} MB</td>
@@ -922,6 +1197,8 @@ function renderSkeleton(): string {
 }
 
 export function renderPanelHtml(state: PanelUiState, now = Date.now()): string {
+  const locale = getStateLocale(state)
+  const t = getStrings(locale)
   const data = state.snapshot
   const wsCount = data?.workspaces.length ?? 0
   const issueCount = data?.issueGroups.length ?? 0
@@ -933,7 +1210,7 @@ export function renderPanelHtml(state: PanelUiState, now = Date.now()): string {
   const alertText =
     state.error ??
     data?.warnings[0] ??
-    (blockedSession ? `${blockedSession.repoName} / ${blockedSession.title} 세션이 막힘 상태입니다.` : null)
+    (blockedSession ? t.sessionBlockedAlert(blockedSession.repoName, blockedSession.title) : null)
   const alertTone = state.error ? 'alert-danger' : 'alert-warning'
   const showAlert = Boolean(alertText && alertText !== state.dismissedAlertKey)
 
@@ -949,16 +1226,16 @@ export function renderPanelHtml(state: PanelUiState, now = Date.now()): string {
 
   const tabBody =
     state.tab === 'workspaces'
-      ? renderWorkspacesTab(state, now)
+      ? renderWorkspacesTab(state, now, locale, t)
       : state.tab === 'issues'
-        ? renderIssuesTab(state)
+        ? renderIssuesTab(state, t)
         : state.tab === 'messages'
-          ? renderMessagesTab(state, now)
+          ? renderMessagesTab(state, now, locale, t)
           : state.tab === 'replay'
-            ? renderReplayTab(state)
+            ? renderReplayTab(state, t)
             : state.tab === 'commits'
-              ? renderCommitsTab(state)
-              : renderResourcesTab(state, now)
+              ? renderCommitsTab(state, t)
+              : renderResourcesTab(state, now, locale, t)
 
   const tabBtn = (key: TabKey, icon: string, title: string, count?: number): string => {
     const active = state.tab === key
@@ -974,10 +1251,13 @@ export function renderPanelHtml(state: PanelUiState, now = Date.now()): string {
         <div class="header-row">
           <h1 class="title-md truncate">Session &amp; Issue Dashboard</h1>
           <div class="row-inline" style="flex-shrink:0">
-            <button type="button" class="icon-btn icon-btn-lg ${state.showConfluenceAuth ? 'icon-btn-active' : ''}" title="${data?.confluenceConfigured ? 'Confluence 연동됨 (설정)' : 'Confluence 연동 설정'}" aria-label="Confluence 연동 설정" data-action="toggle-confluence-auth">
+            <button type="button" class="icon-btn icon-btn-lg" title="${esc(t.langToggleTitle)}" aria-label="${esc(t.langToggleTitle)}" data-action="toggle-locale">
+              <span class="label-sm">${esc(t.langToggleCode)}</span>
+            </button>
+            <button type="button" class="icon-btn icon-btn-lg ${state.showConfluenceAuth ? 'icon-btn-active' : ''}" title="${esc(data?.confluenceConfigured ? t.confluenceConnectedTitle : t.confluenceSetupTitle)}" aria-label="${esc(t.confluenceSetupAria)}" data-action="toggle-confluence-auth">
               ${iconSvg('menu_book', 'lg')}
             </button>
-            <button type="button" class="icon-btn icon-btn-lg" title="새로고침" aria-label="새로고침" data-action="refresh-all" ${state.loading ? 'disabled' : ''}>
+            <button type="button" class="icon-btn icon-btn-lg" title="${esc(t.refresh)}" aria-label="${esc(t.refresh)}" data-action="refresh-all" ${state.loading ? 'disabled' : ''}>
               ${iconSvg('refresh', 'lg')}
             </button>
           </div>
@@ -987,17 +1267,17 @@ export function renderPanelHtml(state: PanelUiState, now = Date.now()): string {
           state.showConfluenceAuth
             ? `<form class="sub-box stack-xs" data-form="confluence-auth">
                 <div class="row-between">
-                  <span class="label-sm">Confluence 연동 (선택 · 암호화 저장)</span>
-                  ${data?.confluenceConfigured ? '<span class="pill pill-success">연동됨</span>' : '<span class="pill pill-neutral">미연동</span>'}
+                  <span class="label-sm">${esc(t.confDrawerTitle)}</span>
+                  ${data?.confluenceConfigured ? `<span class="pill pill-success">${esc(t.confConnected)}</span>` : `<span class="pill pill-neutral">${esc(t.confNotConnected)}</span>`}
                 </div>
-                <input type="url" class="field-input" placeholder="기본 URL (예: https://example.atlassian.net/wiki)" aria-label="Confluence 기본 URL" data-conf-draft="baseUrl" value="${esc(state.confBaseUrlDraft || data?.confluenceBaseUrl || '')}" ${state.busy ? 'disabled' : ''}>
-                <input type="email" class="field-input" placeholder="계정 이메일 (Cloud용 · PAT 사용 시 비움)" aria-label="Confluence 이메일" data-conf-draft="email" value="${esc(state.confEmailDraft)}" ${state.busy ? 'disabled' : ''}>
-                <input type="password" class="field-input" placeholder="API 토큰 또는 PAT (OS 키체인에 암호화 저장)" aria-label="Confluence API 토큰" data-conf-draft="token" value="${esc(state.confTokenDraft)}" ${state.busy ? 'disabled' : ''}>
+                <input type="url" class="field-input" placeholder="${esc(t.confBaseUrlPlaceholder)}" aria-label="${esc(t.confBaseUrlAria)}" data-conf-draft="baseUrl" value="${esc(state.confBaseUrlDraft || data?.confluenceBaseUrl || '')}" ${state.busy ? 'disabled' : ''}>
+                <input type="email" class="field-input" placeholder="${esc(t.confEmailPlaceholder)}" aria-label="${esc(t.confEmailAria)}" data-conf-draft="email" value="${esc(state.confEmailDraft)}" ${state.busy ? 'disabled' : ''}>
+                <input type="password" class="field-input" placeholder="${esc(t.confTokenPlaceholder)}" aria-label="${esc(t.confTokenAria)}" data-conf-draft="token" value="${esc(state.confTokenDraft)}" ${state.busy ? 'disabled' : ''}>
                 <div class="row-between">
-                  <button type="submit" class="btn-labeled" ${state.busy ? 'disabled' : ''}>${iconSvg('save', 'sm')}<span>저장</span></button>
+                  <button type="submit" class="btn-labeled" ${state.busy ? 'disabled' : ''}>${iconSvg('save', 'sm')}<span>${esc(t.save)}</span></button>
                   ${
                     data?.confluenceConfigured
-                      ? `<button type="button" class="btn-labeled" data-action="clear-confluence-auth" ${state.busy ? 'disabled' : ''}>${iconSvg('close', 'sm')}<span>인증 삭제</span></button>`
+                      ? `<button type="button" class="btn-labeled" data-action="clear-confluence-auth" ${state.busy ? 'disabled' : ''}>${iconSvg('close', 'sm')}<span>${esc(t.clearCredentials)}</span></button>`
                       : ''
                   }
                 </div>
@@ -1009,11 +1289,11 @@ export function renderPanelHtml(state: PanelUiState, now = Date.now()): string {
         ${
           data
             ? `<div class="badge-row">
-                <span class="pill pill-neutral">워크스페이스 ${wsCount}</span>
-                <span class="pill ${activeCount > 0 ? 'pill-success' : 'pill-neutral'}">활성 ${activeCount}</span>
-                <span class="pill pill-neutral">이슈·문서 ${issueCount}</span>
-                ${unreadCount > 0 ? `<span class="pill pill-secondary">안읽음 ${unreadCount}</span>` : ''}
-                ${unassignedCount > 0 ? `<span class="pill pill-warning">미연결 ${unassignedCount}</span>` : ''}
+                <span class="pill pill-neutral">${esc(t.pillWorkspaces(wsCount))}</span>
+                <span class="pill ${activeCount > 0 ? 'pill-success' : 'pill-neutral'}">${esc(t.pillActive(activeCount))}</span>
+                <span class="pill pill-neutral">${esc(t.pillIssuesDocs(issueCount))}</span>
+                ${unreadCount > 0 ? `<span class="pill pill-secondary">${esc(t.pillUnread(unreadCount))}</span>` : ''}
+                ${unassignedCount > 0 ? `<span class="pill pill-warning">${esc(t.pillUnlinked(unassignedCount))}</span>` : ''}
               </div>`
             : ''
         }
@@ -1022,7 +1302,7 @@ export function renderPanelHtml(state: PanelUiState, now = Date.now()): string {
           showAlert
             ? `<div role="alert" class="alert-banner ${alertTone}">
                 <div class="alert-body">${iconSvg('warning', 'md')}<span>${esc(alertText)}</span></div>
-                <button type="button" class="icon-btn icon-btn-ghost" title="알림 닫기" aria-label="알림 닫기" data-action="dismiss-alert" data-alert-key="${esc(alertText)}">${iconSvg('close', 'sm')}</button>
+                <button type="button" class="icon-btn icon-btn-ghost" title="${esc(t.dismissAlert)}" aria-label="${esc(t.dismissAlert)}" data-action="dismiss-alert" data-alert-key="${esc(alertText)}">${iconSvg('close', 'sm')}</button>
               </div>`
             : ''
         }
@@ -1030,17 +1310,17 @@ export function renderPanelHtml(state: PanelUiState, now = Date.now()): string {
         <div class="filter-stack">
           <label class="search-wrap">
             ${iconSvg('search', 'md')}
-            <input type="search" class="field-input field-input-search" placeholder="워크스페이스·세션명·Jira·문서·메모 검색" aria-label="검색" data-input="global-query" value="${esc(state.query)}">
+            <input type="search" class="field-input field-input-search" placeholder="${esc(t.searchGlobalPlaceholder)}" aria-label="${esc(t.searchAria)}" data-input="global-query" value="${esc(state.query)}">
           </label>
           <div class="filter-grid">
-            <select class="field-select" aria-label="상태 필터" data-change="state-filter">
-              <option value="all" ${state.stateFilter === 'all' ? 'selected' : ''}>전체 상태</option>
-              <option value="active" ${state.stateFilter === 'active' ? 'selected' : ''}>활성(작업·대기·막힘)</option>
-              <option value="linked" ${state.stateFilter === 'linked' ? 'selected' : ''}>이슈 연결됨</option>
-              <option value="unassigned" ${state.stateFilter === 'unassigned' ? 'selected' : ''}>이슈 미연결</option>
+            <select class="field-select" aria-label="${esc(t.stateFilterAria)}" data-change="state-filter">
+              <option value="all" ${state.stateFilter === 'all' ? 'selected' : ''}>${esc(t.stateFilterAll)}</option>
+              <option value="active" ${state.stateFilter === 'active' ? 'selected' : ''}>${esc(t.stateFilterActive)}</option>
+              <option value="linked" ${state.stateFilter === 'linked' ? 'selected' : ''}>${esc(t.stateFilterLinked)}</option>
+              <option value="unassigned" ${state.stateFilter === 'unassigned' ? 'selected' : ''}>${esc(t.stateFilterUnlinked)}</option>
             </select>
-            <select class="field-select" aria-label="저장소 필터" data-change="repo-filter">
-              <option value="__all__" ${state.repoFilter === '__all__' ? 'selected' : ''}>전체 저장소</option>
+            <select class="field-select" aria-label="${esc(t.repoFilterAria)}" data-change="repo-filter">
+              <option value="__all__" ${state.repoFilter === '__all__' ? 'selected' : ''}>${esc(t.repoFilterAll)}</option>
               ${repoNames
                 .map((r) => `<option value="${esc(r)}" ${state.repoFilter === r ? 'selected' : ''}>${esc(r)}</option>`)
                 .join('')}
@@ -1049,7 +1329,7 @@ export function renderPanelHtml(state: PanelUiState, now = Date.now()): string {
           ${
             state.tab === 'workspaces'
               ? `<label class="switch-row">
-                  <span class="body-sm body-muted">세션 있는 워크스페이스만 보기</span>
+                  <span class="body-sm body-muted">${esc(t.onlyWorkspacesWithSessions)}</span>
                   <input type="checkbox" data-change="hide-empty-ws" ${state.hideEmptyWorkspaces ? 'checked' : ''}>
                 </label>`
               : ''
@@ -1057,13 +1337,13 @@ export function renderPanelHtml(state: PanelUiState, now = Date.now()): string {
         </div>
       </div>
 
-      <nav class="tab-bar" role="tablist" aria-label="대시보드 탭">
-        ${tabBtn('workspaces', 'folder_open', `워크스페이스 (${wsCount})`, wsCount)}
-        ${tabBtn('issues', 'task_alt', `이슈별 (${issueCount})`, issueCount)}
-        ${tabBtn('messages', 'forum', '메시지')}
-        ${tabBtn('replay', 'history', '다시보기')}
-        ${tabBtn('commits', 'commit', '커밋')}
-        ${tabBtn('resources', 'memory', '자원')}
+      <nav class="tab-bar" role="tablist" aria-label="${esc(t.tabsAria)}">
+        ${tabBtn('workspaces', 'folder_open', t.tabWorkspaces(wsCount), wsCount)}
+        ${tabBtn('issues', 'task_alt', t.tabIssues(issueCount), issueCount)}
+        ${tabBtn('messages', 'forum', t.tabMessages)}
+        ${tabBtn('replay', 'history', t.tabReplay)}
+        ${tabBtn('commits', 'commit', t.tabCommits)}
+        ${tabBtn('resources', 'memory', t.tabResources)}
       </nav>
 
       <div class="tab-scroll" id="tab-scroll">

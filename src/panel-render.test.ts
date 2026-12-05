@@ -176,6 +176,8 @@ function baseState(overrides?: Partial<PanelUiState>): PanelUiState {
     inboxLoading: false,
     inboxQuery: '',
     expandedMessageIds: {},
+    readMessageIds: {},
+    collapsedIssueGroups: {},
     replay: null,
     replayLoading: false,
     replaySessionId: '',
@@ -192,83 +194,116 @@ function baseState(overrides?: Partial<PanelUiState>): PanelUiState {
   }
 }
 
-test('워크스페이스 탭이 Stitch 레이아웃, Confluence 참조, 이스케이프된 세션을 렌더링한다', () => {
-  const html = renderPanelHtml(baseState({ showConfluenceAuth: true }), 1_700_000_120_000)
-  assert.ok(html.includes('Session &amp; Issue Dashboard'))
-  assert.ok(html.includes('acme-app / main'))
-  assert.ok(html.includes('ENG-142'))
-  assert.ok(html.includes('CONF-987654321'))
-  assert.ok(html.includes('인증 아키텍처 설계서'))
-  assert.ok(html.includes('Confluence 연동'))
-  assert.ok(html.includes('2분 전'))
-  assert.ok(!html.includes('<script>alert(1)</script>'))
-  assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'))
+test('워크스페이스 탭이 한국어/영어 로케일, Stitch 레이아웃, Confluence 참조, XSS 이스케이프를 렌더링한다', () => {
+  const koHtml = renderPanelHtml(
+    baseState({ locale: 'ko', showConfluenceAuth: true }),
+    1_700_000_120_000
+  )
+  assert.ok(koHtml.includes('Session &amp; Issue Dashboard'))
+  assert.ok(koHtml.includes('acme-app / main'))
+  assert.ok(koHtml.includes('ENG-142'))
+  assert.ok(koHtml.includes('CONF-987654321'))
+  assert.ok(koHtml.includes('인증 아키텍처 설계서'))
+  assert.ok(koHtml.includes('Confluence 연동'))
+  assert.ok(koHtml.includes('2분 전'))
+  assert.ok(koHtml.includes('data-action="toggle-locale"'))
+  assert.ok(!koHtml.includes('<script>alert(1)</script>'))
+  assert.ok(koHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;'))
+
+  const enHtml = renderPanelHtml(
+    baseState({ locale: 'en', showConfluenceAuth: true }),
+    1_700_000_120_000
+  )
+  assert.ok(enHtml.includes('Workspaces 1'))
+  assert.ok(enHtml.includes('Confluence Integration'))
+  assert.ok(enHtml.includes('2m ago'))
+  assert.ok(enHtml.includes('Switch to Korean'))
 })
 
-test('이슈별·메시지·다시보기·커밋·자원 탭을 모두 오류 없이 렌더링한다', () => {
+test('이슈별·메시지·다시보기·커밋·자원 탭을 영어·한국어 모두 오류 없이 렌더링한다', () => {
   const tabs = ['issues', 'messages', 'replay', 'commits', 'resources'] as const
-  for (const tab of tabs) {
-    const html = renderPanelHtml(
-      baseState({
-        tab,
-        inbox: {
-          generatedAt: 1_700_000_000_000,
-          messages: [
-            {
-              id: 'm1',
-              runId: 'r1',
-              fromHandle: 't1',
-              fromLabel: 'coordinator (docs)',
-              toHandle: 's1',
-              toLabel: 'worker (docs)',
-              subject: '정합성 확인',
-              body: '확인 완료했습니다.',
-              type: 'status',
-              threadId: null,
-              read: false,
-              createdAt: '2026-12-05T04:00:00Z'
-            }
-          ],
-          workers: [],
-          warnings: []
-        },
-        replay: {
-          sessionId: 's1',
-          title: 'ENG-142',
-          kind: 'chat',
-          agent: 'claude',
-          entries: [{ kind: 'message', role: 'user', text: '상태 알려줘' }],
-          truncated: false
-        },
-        commits: {
-          workspacePath: '/repo/acme-app',
-          workspaceLabel: 'acme-app / main',
-          branch: 'main',
-          commits: [
-            {
-              hash: 'abcdef123',
-              shortHash: 'abcdef1',
-              author: 'dev',
-              date: '2026-12-05',
-              subject: 'fix: ENG-142',
-              issues: ['ENG-142']
-            }
-          ]
-        },
-        resources: {
-          generatedAt: 1_700_000_000_000,
-          appCpu: 2.1,
-          appMemoryMb: 512,
-          appBreakdown: { mainMb: 200, rendererMb: 212, otherMb: 100 },
-          totalSessionsCpu: 15,
-          totalSessionsMemoryMb: 600,
-          cpuAlertThresholdPct: 100,
-          sessionMemoryAlertMb: 1024,
-          worktrees: [],
-          alerts: []
-        }
-      })
-    )
-    assert.ok(html.includes('app-shell'))
+  for (const locale of ['en', 'ko'] as const) {
+    for (const tab of tabs) {
+      const html = renderPanelHtml(
+        baseState({
+          tab,
+          locale,
+          inbox: {
+            generatedAt: 1_700_000_000_000,
+            messages: [
+              {
+                id: 'm1',
+                runId: 'r1',
+                fromHandle: 't1',
+                fromLabel: 'coordinator (docs)',
+                toHandle: 's1',
+                toLabel: 'worker (docs)',
+                subject: '정합성 확인',
+                body: '확인 완료했습니다.',
+                type: 'status',
+                threadId: null,
+                read: false,
+                createdAt: '2026-12-05T04:00:00Z'
+              }
+            ],
+            workers: [],
+            warnings: []
+          },
+          replay: {
+            sessionId: 's1',
+            title: 'ENG-142',
+            kind: 'chat',
+            agent: 'claude',
+            entries: [{ kind: 'message', role: 'user', text: '상태 알려줘' }],
+            truncated: false
+          },
+          commits: {
+            workspacePath: '/repo/acme-app',
+            workspaceLabel: 'acme-app / main',
+            branch: 'main',
+            commits: [
+              {
+                hash: 'abcdef123',
+                shortHash: 'abcdef1',
+                parents: ['999999'],
+                refs: ['HEAD:main'],
+                author: 'dev',
+                date: '12-05 14:12',
+                subject: 'fix: ENG-142',
+                issues: ['ENG-142']
+              }
+            ]
+          },
+          commitDetail: {
+            hash: 'abcdef123',
+            body: 'fix race condition',
+            stat: '',
+            files: [{ status: 'M', path: 'src/auth.ts', added: 12, deleted: 3 }]
+          },
+          resources: {
+            generatedAt: 1_700_000_000_000,
+            appCpu: 2.1,
+            appMemoryMb: 512,
+            appBreakdown: { mainMb: 200, rendererMb: 212, otherMb: 100 },
+            totalSessionsCpu: 15,
+            totalSessionsMemoryMb: 600,
+            cpuAlertThresholdPct: 100,
+            sessionMemoryAlertMb: 1024,
+            worktrees: [],
+            alerts: []
+          }
+        })
+      )
+      assert.ok(html.includes('app-shell'))
+      if (tab === 'issues') {
+        assert.ok(html.includes(locale === 'en' ? 'Active Issues' : '활성 이슈'))
+      }
+      if (tab === 'messages') {
+        assert.ok(html.includes(locale === 'en' ? 'Notification Center' : '알림 센터'))
+      }
+      if (tab === 'commits') {
+        assert.ok(html.includes(locale === 'en' ? 'Commits 1' : '커밋 1'))
+      }
+    }
   }
 })
